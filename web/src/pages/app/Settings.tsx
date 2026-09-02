@@ -21,6 +21,8 @@ export function Settings() {
   useEffect(() => setForm(pick(app)), [app])
 
   const dirty = JSON.stringify(form) !== JSON.stringify(pick(app))
+  // Only a sign-in change redeploys by itself; everything else waits for the next deployment.
+  const willRedeploy = form.requireAuth !== app.requireAuth && app.latestDeployment !== null && app.status === 'active'
   const set = <K extends keyof UpdateApp>(k: K, v: Required<UpdateApp>[K]) => setForm((f) => ({ ...f, [k]: v }))
 
   async function save(e: React.FormEvent) {
@@ -33,9 +35,15 @@ export function Settings() {
       for (const k of Object.keys(form) as (keyof UpdateApp)[]) {
         if (form[k] !== base[k]) (patch as Record<string, unknown>)[k] = form[k]
       }
-      await api.updateApp(app.name, patch)
+      const before = app.latestDeployment?.number ?? 0
+      const updated = await api.updateApp(app.name, patch)
       await reloadApp()
-      toast.notify('Settings saved. They apply on the next deployment.')
+      if ((updated.latestDeployment?.number ?? 0) > before) {
+        toast.notify(`Settings saved. Redeploying ${app.name} now so sign-in is ${updated.requireAuth ? 'required' : 'no longer required'}.`)
+        navigate(`/apps/${app.name}`)
+      } else {
+        toast.notify('Settings saved. They apply on the next deployment.')
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save settings.')
     } finally {
@@ -138,9 +146,16 @@ export function Settings() {
             </Field>
           </div>
           {error && <ErrorNote>{error}</ErrorNote>}
+          {willRedeploy && (
+            <div className="notice notice--info" role="status">
+              Saving redeploys <strong>{app.name}</strong> right away so the sign-in change takes effect. It stays reachable
+              during the rollout. The other settings here still apply on the next deployment.
+              {form.requireAuth && ' The very first sign-in can take a minute to start working while the change propagates.'}
+            </div>
+          )}
           <div className="row">
             <button className="btn btn--primary" disabled={!dirty || saving}>
-              {saving ? 'Saving…' : 'Save changes'}
+              {saving ? 'Saving…' : willRedeploy ? 'Save and redeploy' : 'Save changes'}
             </button>
             {dirty && (
               <button type="button" className="btn btn--ghost" onClick={() => setForm(pick(app))}>

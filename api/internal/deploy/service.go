@@ -83,16 +83,29 @@ func (s *Service) CognitoRedirectURI() string {
 
 func (s *Service) callbackURL(app domain.App) string { return s.AppURL(app) + "/oauth2/idpresponse" }
 
-// syncAuthCallback registers or removes the app's callback on the Cognito
-// client according to app.RequireAuth.
-func (s *Service) syncAuthCallback(ctx context.Context, app domain.App) error {
+// ensureAuthCallback registers the app's callback URL on the shared Cognito
+// client. It is called at app creation for every app, so the URL is in place
+// long before anyone enables sign-in: Cognito's authorize and idpresponse
+// endpoints converge on a client change with a few minutes' lag, and enabling
+// the gate then testing immediately would otherwise hit "RedirectUri is not
+// registered". Adding the callback is idempotent and harmless for apps that
+// never turn the gate on, since the ALB listener rule is what enforces it.
+// A no-op when gating is not configured.
+func (s *Service) ensureAuthCallback(ctx context.Context, app domain.App) error {
 	if !s.AuthGatingAvailable() {
-		if app.RequireAuth {
-			return ErrAuthUnavailable
-		}
 		return nil
 	}
-	return s.aws.Auth.SetCallback(ctx, s.cfg.CognitoPoolID, s.cognitoClientID, s.callbackURL(app), app.RequireAuth)
+	return s.aws.Auth.SetCallback(ctx, s.cfg.CognitoPoolID, s.cognitoClientID, s.callbackURL(app), true)
+}
+
+// removeAuthCallback drops the app's callback URL from the shared Cognito
+// client. Used when an app is deleted so the client's callback list does not
+// grow without bound. A no-op when gating is not configured.
+func (s *Service) removeAuthCallback(ctx context.Context, app domain.App) error {
+	if !s.AuthGatingAvailable() {
+		return nil
+	}
+	return s.aws.Auth.SetCallback(ctx, s.cfg.CognitoPoolID, s.cognitoClientID, s.callbackURL(app), false)
 }
 
 func New(cfg config.Config, st Store, gh GitHub, aws *awsx.Clients, db Provisioner, log *slog.Logger) *Service {
@@ -273,10 +286,15 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 		return domain.App{}, err
 	}
 	s.audit(ctx, actor, "app.create", &app, map[string]any{"repo": app.RepoFullName, "builder": app.Builder, "requireAuth": app.RequireAuth})
-	if app.RequireAuth {
-		if err := s.syncAuthCallback(ctx, app); err != nil {
+	// Register the sign-in callback now, whether or not the gate is on yet, so
+	// enabling it later never races Cognito's propagation. A failure blocks the
+	// create only when the user actually asked for sign-in; otherwise it is a
+	// warning so the one-click flow is never held up by an unused feature.
+	if err := s.ensureAuthCallback(ctx, app); err != nil {
+		if app.RequireAuth {
 			return app, fmt.Errorf("app created but sign-in could not be registered: %w", err)
 		}
+		s.log.Warn("register auth callback at create", "app", app.Name, "err", err)
 	}
 
 	if s.aws != nil {
@@ -397,8 +415,16 @@ func (s *Service) UpdateApp(ctx context.Context, actor domain.User, app domain.A
 	if err := validateApp(app); err != nil {
 		return domain.App{}, err
 	}
-	if authChanged {
-		if err := s.syncAuthCallback(ctx, app); err != nil {
+	// Enabling the gate needs gating configured, and re-asserts the callback in
+	// case this app predates create-time registration. Disabling leaves the
+	// callback in place: only the ALB rule (via redeploy) turns the gate off,
+	// and keeping the URL means re-enabling never races Cognito again. The
+	// callback is removed for good when the app is deleted.
+	if authChanged && app.RequireAuth {
+		if !s.AuthGatingAvailable() {
+			return domain.App{}, ErrAuthUnavailable
+		}
+		if err := s.ensureAuthCallback(ctx, app); err != nil {
 			return domain.App{}, err
 		}
 	}

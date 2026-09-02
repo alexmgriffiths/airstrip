@@ -326,11 +326,10 @@ func (s *Service) finishDelete(ctx context.Context, app domain.App) error {
 	if err := s.aws.SSM.DeleteByPrefix(ctx, s.paramPrefix(app)); err != nil {
 		return fmt.Errorf("delete parameters: %w", err)
 	}
-	if app.RequireAuth && s.AuthGatingAvailable() {
-		app.RequireAuth = false
-		if err := s.syncAuthCallback(ctx, app); err != nil {
-			s.log.Warn("remove cognito callback", "app", app.Name, "err", err)
-		}
+	// Every app has a callback registered at creation, so remove it on delete
+	// regardless of whether the gate was ever turned on.
+	if err := s.removeAuthCallback(ctx, app); err != nil {
+		s.log.Warn("remove cognito callback", "app", app.Name, "err", err)
 	}
 	if app.HasStorage && s.aws.Buckets != nil {
 		bucket := stacktemplate.BucketName(s.cfg.PlatformName, app.Name, s.cfg.AWSAccountID)
