@@ -39,13 +39,19 @@ func NewOidcStack(scope constructs.Construct, id string, props *OidcStackProps) 
 		ClientIds: &[]*string{jsii.String("sts.amazonaws.com")},
 	})
 
-	suffix := ":*"
+	// Jobs that target a GitHub environment present the subject as
+	// repo:{org}/{repo}:environment:{env}; plain jobs use ref:refs/heads/{b}.
+	// The deploy workflow uses environment "sandbox", so both are trusted.
+	suffixes := []string{":*"}
 	if props.GitHubBranch != "" {
-		suffix = ":ref:refs/heads/" + props.GitHubBranch
+		suffixes = []string{":ref:refs/heads/" + props.GitHubBranch, ":environment:" + props.Core.Stage}
 	}
-	subPatterns := []string{
-		"repo:" + props.GitHubOrg + "/" + props.GitHubRepo + suffix,
-		"repo:" + props.GitHubOrg + "@*/" + props.GitHubRepo + "@*" + suffix,
+	var subPatterns []string
+	for _, suffix := range suffixes {
+		subPatterns = append(subPatterns,
+			"repo:"+props.GitHubOrg+"/"+props.GitHubRepo+suffix,
+			"repo:"+props.GitHubOrg+"@*/"+props.GitHubRepo+"@*"+suffix,
+		)
 	}
 
 	conditions := &map[string]interface{}{
