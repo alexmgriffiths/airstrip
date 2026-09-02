@@ -18,7 +18,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	cbtypes "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
-	"github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -53,7 +52,6 @@ func Load(ctx context.Context, region string) (*Clients, error) {
 		Images:  &imageClient{c: ecr.NewFromConfig(cfg)},
 		Logs:    &logClient{c: cloudwatchlogs.NewFromConfig(cfg)},
 		Secrets: &secretClient{c: secretsmanager.NewFromConfig(cfg)},
-		Auth:    &authClient{c: cognitoidentityprovider.NewFromConfig(cfg)},
 		Buckets: &bucketClient{c: s3.NewFromConfig(cfg)},
 	}, nil
 }

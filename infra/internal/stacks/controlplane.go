@@ -6,13 +6,13 @@ import (
 	"runway/infra/internal/outputs"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
-	"github.com/aws/aws-cdk-go/awscdk/v2/awscognito"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsecr"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsecs"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awselasticloadbalancingv2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsiam"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awssecretsmanager"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsssm"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
@@ -34,6 +34,11 @@ type ControlPlaneStackProps struct {
 	ImageTag          string
 	GitHubOrg         string
 	AllowedEmailDom   string
+	DexIssuer         string
+	DexClientID       string
+	DexClientSecretArn string
+	DexClientSecret   awssecretsmanager.ISecret
+	DexGRPCEndpoint   string
 }
 
 type ControlPlaneStack struct {
@@ -76,27 +81,17 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 		RemovalPolicy: awscdk.RemovalPolicy_DESTROY,
 	})
 
-	// --- sign-in gating ------------------------------------------------------
-	// A Cognito pool federated to the platform's Google OAuth client. Apps
-	// that require sign-in get an ALB authenticate-cognito action; the Google
-	// provider and app client are created by the control plane at runtime so
-	// the Google secret stays in SSM.
-	pool := awscognito.NewUserPool(stack, jsii.String("AuthPool"), &awscognito.UserPoolProps{
-		UserPoolName:      jsii.String(core.AppName + "-" + core.Stage + "-apps"),
-		SelfSignUpEnabled: jsii.Bool(false),
-		RemovalPolicy:     awscdk.RemovalPolicy_DESTROY,
-	})
-	domainPrefix := core.AppName + "-" + core.Stage + "-" + *stack.Account()
-	pool.AddDomain(jsii.String("AuthDomain"), &awscognito.UserPoolDomainOptions{
-		CognitoDomain: &awscognito.CognitoDomainOptions{DomainPrefix: jsii.String(domainPrefix)},
-	})
-
 	// --- CloudFormation service role for per-app stacks ---------------------
+	// Sign-in gating is done by the ALB's authenticate-oidc action against the
+	// self-hosted Dex broker (see the dex stack); the control plane keeps Dex's
+	// one OAuth client in sync over gRPC.
 	appStackRole := newAppStackRole(stack, core)
-	appStackRole.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-		Actions:   jsii.Strings("cognito-idp:DescribeUserPoolClient"),
-		Resources: jsii.Strings(*pool.UserPoolArn()),
-	}))
+	if props.DexClientSecretArn != "" {
+		appStackRole.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("secretsmanager:GetSecretValue"),
+			Resources: jsii.Strings(props.DexClientSecretArn),
+		}))
+	}
 
 	// --- execution role (pull image, write logs, read own secrets) -----------
 	execRole := awsiam.NewRole(stack, jsii.String("ExecutionRole"), &awsiam.RoleProps{
@@ -116,12 +111,11 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 		Description: jsii.String(core.AppName + " control plane"),
 	})
 	attachControlPlanePolicies(stack, taskRole, appStackRole, core, props)
+	// The control plane provisions Dex's own database on boot and parks its URL
+	// under /{app}/{stage}/dex/ for the Dex task to read.
 	taskRole.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-		Actions: jsii.Strings(
-			"cognito-idp:DescribeIdentityProvider", "cognito-idp:CreateIdentityProvider", "cognito-idp:UpdateIdentityProvider",
-			"cognito-idp:ListUserPoolClients", "cognito-idp:DescribeUserPoolClient", "cognito-idp:CreateUserPoolClient", "cognito-idp:UpdateUserPoolClient",
-		),
-		Resources: jsii.Strings(*pool.UserPoolArn()),
+		Actions:   jsii.Strings("ssm:PutParameter", "ssm:AddTagsToResource"),
+		Resources: jsii.Strings(paramArn(stack, "/"+core.AppName+"/"+core.Stage+"/dex/*")),
 	}))
 
 	// --- task definition -----------------------------------------------------
@@ -142,6 +136,10 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 			ParameterName: jsii.String(ssm.ControlPlaneParamPrefix() + "/" + name),
 		})
 		secrets[name] = awsecs.Secret_FromSsmParameter(param)
+	}
+	// The Dex OAuth client secret, so the control plane can create the client.
+	if props.DexClientSecret != nil {
+		secrets["DEX_CLIENT_SECRET"] = awsecs.Secret_FromSecretsManager(props.DexClientSecret, nil)
 	}
 
 	env := map[string]*string{
@@ -170,9 +168,10 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 		"SSM_APPS_ROOT":         jsii.String(ssm.AppsRoot()),
 		"SSM_BUILD_TOKENS":      jsii.String(ssm.BuildTokenPrefix()),
 		"STATIC_DIR":            jsii.String("/app/web"),
-		"COGNITO_POOL_ID":       jsii.String(*pool.UserPoolId()),
-		"COGNITO_POOL_ARN":      jsii.String(*pool.UserPoolArn()),
-		"COGNITO_DOMAIN_PREFIX": jsii.String(domainPrefix),
+		"DEX_ISSUER":            jsii.String(props.DexIssuer),
+		"DEX_CLIENT_ID":         jsii.String(props.DexClientID),
+		"DEX_CLIENT_SECRET_ARN": jsii.String(props.DexClientSecretArn),
+		"DEX_GRPC_ENDPOINT":     jsii.String(props.DexGRPCEndpoint),
 	}
 
 	container := taskDef.AddContainer(jsii.String("api"), &awsecs.ContainerDefinitionOptions{
@@ -249,8 +248,8 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 
 	awscdk.NewCfnOutput(stack, jsii.String("Url"), &awscdk.CfnOutputProps{Value: jsii.String("https://" + hostname)})
 	awscdk.NewCfnOutput(stack, jsii.String("GoogleRedirectUri"), &awscdk.CfnOutputProps{
-		Value:       jsii.String("https://" + domainPrefix + ".auth." + *stack.Region() + ".amazoncognito.com/oauth2/idpresponse"),
-		Description: jsii.String("Add as an authorized redirect URI on the Google OAuth client (once)"),
+		Value:       jsii.String("https://dex." + core.BaseDomain + "/callback"),
+		Description: jsii.String("Add as the authorized redirect URI on the Google OAuth client (once)"),
 	})
 
 	return &ControlPlaneStack{Stack: stack, Service: service}

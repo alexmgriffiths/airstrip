@@ -100,13 +100,27 @@ func TestCacheSidecar(t *testing.T) {
 
 func TestRequireAuth(t *testing.T) {
 	s := spec()
-	s.RequireAuth, s.CognitoPoolArn, s.CognitoClientID, s.CognitoDomain = true, "arn:pool", "client", "runway-sandbox"
+	s.RequireAuth = true
+	s.OIDCIssuer, s.OIDCClientID, s.OIDCClientSecretArn = "https://dex.sandbox.fufild.com", "runway-apps", "arn:aws:secretsmanager:us-east-1:123456789012:secret:runway/dex-abc"
 	out, _ := Render(s)
-	if !strings.Contains(out, `"authenticate-cognito"`) || !strings.Contains(out, `"UserPoolDomain": "runway-sandbox"`) {
-		t.Fatal("cognito auth action missing")
+	for _, want := range []string{
+		`"authenticate-oidc"`,
+		`"Issuer": "https://dex.sandbox.fufild.com"`,
+		`"AuthorizationEndpoint": "https://dex.sandbox.fufild.com/auth"`,
+		`"TokenEndpoint": "https://dex.sandbox.fufild.com/token"`,
+		`"ClientId": "runway-apps"`,
+		`{{resolve:secretsmanager:arn:aws:secretsmanager:us-east-1:123456789012:secret:runway/dex-abc:SecretString}}`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("oidc auth action missing %s", want)
+		}
+	}
+	// The client secret value itself must never be rendered into the template.
+	if strings.Contains(out, "authenticate-cognito") {
+		t.Fatal("cognito action must be gone")
 	}
 	plain, _ := Render(spec())
-	if strings.Contains(plain, "authenticate-cognito") {
+	if strings.Contains(plain, "authenticate-oidc") {
 		t.Fatal("auth action must be absent by default")
 	}
 }

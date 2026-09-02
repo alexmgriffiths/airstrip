@@ -65,15 +65,20 @@ type Config struct {
 	SSMAppsRoot      string // /runway/sandbox/apps
 	SSMBuildTokens   string // /runway/sandbox/build/tokens
 
-	// Sign-in gating for apps (ALB authenticate-cognito). Optional.
-	CognitoPoolID       string
-	CognitoPoolArn      string
-	CognitoDomainPrefix string
+	// Sign-in gating for apps (ALB authenticate-oidc against the self-hosted
+	// Dex OIDC broker, which federates to Google). Optional.
+	DexIssuer          string // https://dex.{baseDomain}
+	DexClientID        string // OAuth client id shared by every gated app
+	DexClientSecret    string // the same secret, so the control plane can create the Dex client
+	DexClientSecretArn string // Secrets Manager ARN the per-app template references
+	DexGRPCEndpoint    string // host:port of Dex's gRPC API (private network)
 }
 
 // AuthGatingConfigured reports whether apps can be put behind Google sign-in.
 func (c Config) AuthGatingConfigured() bool {
-	return c.CognitoPoolID != "" && c.CognitoPoolArn != "" && c.CognitoDomainPrefix != "" && c.GoogleClientID != "" && c.GoogleClientSecret != ""
+	return c.DexIssuer != "" && c.DexClientID != "" && c.DexClientSecret != "" &&
+		c.DexClientSecretArn != "" && c.DexGRPCEndpoint != "" &&
+		c.GoogleClientID != "" && c.GoogleClientSecret != ""
 }
 
 func Load() (Config, error) {
@@ -121,9 +126,11 @@ func Load() (Config, error) {
 		SSMAppsRoot:      envOr("SSM_APPS_ROOT", "/"+platform+"/"+stage+"/apps"),
 		SSMBuildTokens:   envOr("SSM_BUILD_TOKENS", "/"+platform+"/"+stage+"/build/tokens"),
 
-		CognitoPoolID:       os.Getenv("COGNITO_POOL_ID"),
-		CognitoPoolArn:      os.Getenv("COGNITO_POOL_ARN"),
-		CognitoDomainPrefix: os.Getenv("COGNITO_DOMAIN_PREFIX"),
+		DexIssuer:          os.Getenv("DEX_ISSUER"),
+		DexClientID:        envOr("DEX_CLIENT_ID", "runway-apps"),
+		DexClientSecret:    os.Getenv("DEX_CLIENT_SECRET"),
+		DexClientSecretArn: os.Getenv("DEX_CLIENT_SECRET_ARN"),
+		DexGRPCEndpoint:    os.Getenv("DEX_GRPC_ENDPOINT"),
 	}
 	if i := strings.Index(cfg.ECRRegistry, ".dkr.ecr."); i > 0 {
 		cfg.AWSAccountID = cfg.ECRRegistry[:i]

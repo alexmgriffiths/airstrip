@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -45,67 +46,106 @@ type Service struct {
 	db    Provisioner   // nil when no admin DB connection is available
 	log   *slog.Logger
 
-	cognitoClientID string // set by EnsureAuth; empty means gating unavailable
+	authReady bool // set by EnsureAuth; false means gating unavailable
 }
 
-// EnsureAuth prepares the Cognito pool for sign-in gating: the Google
-// identity provider (using the platform's Google OAuth client) and the app
-// client whose callback list the control plane maintains. Safe to call on
-// every boot.
+// EnsureAuth prepares sign-in gating: it ensures the shared Dex OAuth client
+// ("runway-apps") exists with the current set of app callbacks as its redirect
+// URIs. Dex federates to Google, so Google only ever sees Dex's one redirect
+// URI. Safe to call on every boot.
 func (s *Service) EnsureAuth(ctx context.Context) error {
 	if s.aws == nil || s.aws.Auth == nil || !s.cfg.AuthGatingConfigured() {
-		s.log.Info("sign-in gating unavailable: cognito or google not configured")
+		s.log.Info("sign-in gating unavailable: dex or google not configured")
 		return nil
 	}
-	if err := s.aws.Auth.EnsureGoogleProvider(ctx, s.cfg.CognitoPoolID, s.cfg.GoogleClientID, s.cfg.GoogleClientSecret); err != nil {
-		return fmt.Errorf("cognito google provider: %w", err)
-	}
-	id, err := s.aws.Auth.EnsureClient(ctx, s.cfg.CognitoPoolID, "", s.cfg.PublicURL+"/oauth2/idpresponse")
+	uris, err := s.appRedirectURIs(ctx)
 	if err != nil {
-		return fmt.Errorf("cognito app client: %w", err)
+		return fmt.Errorf("list app callbacks: %w", err)
 	}
-	s.cognitoClientID = id
-	s.log.Info("sign-in gating ready", "clientId", id, "domain", s.cfg.CognitoDomainPrefix)
+	if err := s.aws.Auth.EnsureClient(ctx, s.cfg.DexClientID, s.cfg.DexClientSecret, "Runway apps", uris); err != nil {
+		return fmt.Errorf("dex client: %w", err)
+	}
+	s.authReady = true
+	s.log.Info("sign-in gating ready", "issuer", s.cfg.DexIssuer, "clientId", s.cfg.DexClientID, "callbacks", len(uris))
 	return nil
 }
 
 // AuthGatingAvailable reports whether apps can require sign-in.
-func (s *Service) AuthGatingAvailable() bool { return s.cognitoClientID != "" }
+func (s *Service) AuthGatingAvailable() bool { return s.authReady }
 
-// CognitoRedirectURI is the one redirect URI to register in the Google
-// OAuth client, shared by every gated app.
-func (s *Service) CognitoRedirectURI() string {
-	if s.cfg.CognitoDomainPrefix == "" {
+// EnsureDexDatabase provisions the Dex broker's own database on the shared
+// Postgres and parks its connection under /{platform}/{stage}/dex/ as separate
+// SecureString parameters (host, port, name, user, password) that the Dex task
+// reads. Separate fields avoid brittle URL parsing in the container. A no-op
+// without a provisioner or when gating is not configured.
+func (s *Service) EnsureDexDatabase(ctx context.Context) error {
+	if s.aws == nil || s.db == nil || !s.cfg.AuthGatingConfigured() {
+		return nil
+	}
+	rawURL, err := s.db.Create(ctx, "dex")
+	if err != nil {
+		return fmt.Errorf("provision dex database: %w", err)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("parse dex database url: %w", err)
+	}
+	pw, _ := u.User.Password()
+	prefix := "/" + s.cfg.PlatformName + "/" + s.cfg.Stage + "/dex"
+	tags := map[string]string{"platform": s.cfg.PlatformName, "stage": s.cfg.Stage, "component": "dex"}
+	fields := map[string]string{
+		"/DB_HOST":     u.Hostname(),
+		"/DB_PORT":     u.Port(),
+		"/DB_NAME":     strings.TrimPrefix(u.Path, "/"),
+		"/DB_USER":     u.User.Username(),
+		"/DB_PASSWORD": pw,
+	}
+	for suffix, value := range fields {
+		if err := s.aws.SSM.PutSecure(ctx, prefix+suffix, value, tags); err != nil {
+			return fmt.Errorf("store dex %s: %w", suffix, err)
+		}
+	}
+	return nil
+}
+
+// AuthBrokerRedirectURI is the one redirect URI to register in the Google
+// OAuth client, shared by every gated app: Dex's callback.
+func (s *Service) AuthBrokerRedirectURI() string {
+	if s.cfg.DexIssuer == "" {
 		return ""
 	}
-	return "https://" + s.cfg.CognitoDomainPrefix + ".auth." + s.cfg.AWSRegion + ".amazoncognito.com/oauth2/idpresponse"
+	return strings.TrimRight(s.cfg.DexIssuer, "/") + "/callback"
 }
 
 func (s *Service) callbackURL(app domain.App) string { return s.AppURL(app) + "/oauth2/idpresponse" }
 
-// ensureAuthCallback registers the app's callback URL on the shared Cognito
-// client. It is called at app creation for every app, so the URL is in place
-// long before anyone enables sign-in: Cognito's authorize and idpresponse
-// endpoints converge on a client change with a few minutes' lag, and enabling
-// the gate then testing immediately would otherwise hit "RedirectUri is not
-// registered". Adding the callback is idempotent and harmless for apps that
-// never turn the gate on, since the ALB listener rule is what enforces it.
-// A no-op when gating is not configured.
-func (s *Service) ensureAuthCallback(ctx context.Context, app domain.App) error {
-	if !s.AuthGatingAvailable() {
-		return nil
+// appRedirectURIs is every app's ALB callback, the redirect-URI list the
+// shared Dex client must carry so the ALB's authenticate-oidc handshake for
+// any app is accepted.
+func (s *Service) appRedirectURIs(ctx context.Context) ([]string, error) {
+	apps, err := s.store.ListApps(ctx, "")
+	if err != nil {
+		return nil, err
 	}
-	return s.aws.Auth.SetCallback(ctx, s.cfg.CognitoPoolID, s.cognitoClientID, s.callbackURL(app), true)
+	uris := make([]string, 0, len(apps))
+	for _, a := range apps {
+		uris = append(uris, s.callbackURL(a))
+	}
+	return uris, nil
 }
 
-// removeAuthCallback drops the app's callback URL from the shared Cognito
-// client. Used when an app is deleted so the client's callback list does not
-// grow without bound. A no-op when gating is not configured.
-func (s *Service) removeAuthCallback(ctx context.Context, app domain.App) error {
+// syncAuthClient pushes the current set of app callbacks to the shared Dex
+// client. Called after an app is created or deleted so enabling sign-in later
+// never races registration. A no-op when gating is not configured.
+func (s *Service) syncAuthClient(ctx context.Context) error {
 	if !s.AuthGatingAvailable() {
 		return nil
 	}
-	return s.aws.Auth.SetCallback(ctx, s.cfg.CognitoPoolID, s.cognitoClientID, s.callbackURL(app), false)
+	uris, err := s.appRedirectURIs(ctx)
+	if err != nil {
+		return err
+	}
+	return s.aws.Auth.SetRedirectURIs(ctx, s.cfg.DexClientID, uris)
 }
 
 func New(cfg config.Config, st Store, gh GitHub, aws *awsx.Clients, db Provisioner, log *slog.Logger) *Service {
@@ -286,11 +326,11 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 		return domain.App{}, err
 	}
 	s.audit(ctx, actor, "app.create", &app, map[string]any{"repo": app.RepoFullName, "builder": app.Builder, "requireAuth": app.RequireAuth})
-	// Register the sign-in callback now, whether or not the gate is on yet, so
-	// enabling it later never races Cognito's propagation. A failure blocks the
+	// Push this app's callback to the shared Dex client now, whether or not the
+	// gate is on yet, so enabling it later is instant. A failure blocks the
 	// create only when the user actually asked for sign-in; otherwise it is a
 	// warning so the one-click flow is never held up by an unused feature.
-	if err := s.ensureAuthCallback(ctx, app); err != nil {
+	if err := s.syncAuthClient(ctx); err != nil {
 		if app.RequireAuth {
 			return app, fmt.Errorf("app created but sign-in could not be registered: %w", err)
 		}
@@ -424,7 +464,7 @@ func (s *Service) UpdateApp(ctx context.Context, actor domain.User, app domain.A
 		if !s.AuthGatingAvailable() {
 			return domain.App{}, ErrAuthUnavailable
 		}
-		if err := s.ensureAuthCallback(ctx, app); err != nil {
+		if err := s.syncAuthClient(ctx); err != nil {
 			return domain.App{}, err
 		}
 	}

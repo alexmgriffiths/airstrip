@@ -21,6 +21,7 @@ type Store interface {
 	SetAppHasCache(ctx context.Context, id string, has bool) error
 	SetAppStorage(ctx context.Context, id string, has bool, retentionDays int) error
 	DeleteApp(ctx context.Context, id string) error
+	ListApps(ctx context.Context, ownerID string) ([]domain.App, error)
 	ListAppsByStatus(ctx context.Context, status domain.AppStatus) ([]domain.App, error)
 
 	CreateDeployment(ctx context.Context, d *domain.Deployment) error

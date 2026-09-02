@@ -116,6 +116,17 @@ func (f *fakeStore) DeleteApp(_ context.Context, id string) error {
 	delete(f.apps, id)
 	return nil
 }
+func (f *fakeStore) ListApps(_ context.Context, ownerID string) ([]domain.App, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.App
+	for _, a := range f.apps {
+		if ownerID == "" || a.OwnerID == ownerID {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
 func (f *fakeStore) ListAppsByStatus(_ context.Context, st domain.AppStatus) ([]domain.App, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

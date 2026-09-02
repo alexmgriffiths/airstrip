@@ -207,9 +207,9 @@ func (s *Service) spec(app domain.App, imageURI string, keys []string) stacktemp
 		RequireAuth:      app.RequireAuth,
 		HasStorage:       app.HasStorage,
 		StorageRetention: app.StorageRetentionDays,
-		CognitoPoolArn:   s.cfg.CognitoPoolArn,
-		CognitoClientID:  s.cognitoClientID,
-		CognitoDomain:    s.cfg.CognitoDomainPrefix,
+		OIDCIssuer:       s.cfg.DexIssuer,
+		OIDCClientID:     s.cfg.DexClientID,
+		OIDCClientSecretArn: s.cfg.DexClientSecretArn,
 		RulePriority:     app.RulePriority,
 		SSMParamPrefix:   s.paramPrefix(app),
 		SecretKeys:       keys,
@@ -328,8 +328,8 @@ func (s *Service) finishDelete(ctx context.Context, app domain.App) error {
 	}
 	// Every app has a callback registered at creation, so remove it on delete
 	// regardless of whether the gate was ever turned on.
-	if err := s.removeAuthCallback(ctx, app); err != nil {
-		s.log.Warn("remove cognito callback", "app", app.Name, "err", err)
+	if err := s.syncAuthClient(ctx); err != nil {
+		s.log.Warn("resync dex callbacks after delete", "app", app.Name, "err", err)
 	}
 	if app.HasStorage && s.aws.Buckets != nil {
 		bucket := stacktemplate.BucketName(s.cfg.PlatformName, app.Name, s.cfg.AWSAccountID)

@@ -41,12 +41,15 @@ type Spec struct {
 	DbSgID           string // ingress added only when HasDatabase
 	HasDatabase      bool
 	HasCache         bool // add a Redis sidecar container
-	RequireAuth      bool // ALB authenticate-cognito before forwarding
+	RequireAuth      bool // ALB authenticate-oidc before forwarding
 	HasStorage       bool // private S3 bucket + scoped task-role policy
 	StorageRetention int  // days; 0 = no expiry
-	CognitoPoolArn   string
-	CognitoClientID  string
-	CognitoDomain    string // hosted UI domain prefix
+	// Sign-in gating via ALB authenticate-oidc against the self-hosted Dex
+	// broker. The client secret is a Secrets Manager ARN resolved by
+	// CloudFormation at deploy time, so it never appears in the template.
+	OIDCIssuer          string // https://dex.{baseDomain}
+	OIDCClientID        string // the shared Dex client id
+	OIDCClientSecretArn string // Secrets Manager ARN of the client secret
 	RulePriority     int
 	SSMParamPrefix   string   // /runway/sandbox/apps/{app}
 	SecretKeys       []string // env var names, one SSM SecureString each
@@ -333,22 +336,28 @@ func BucketName(platform, app, account string) string {
 	return name + "-" + account
 }
 
-// ruleActions is forward, optionally preceded by Google sign-in via Cognito.
-// The ALB handles the whole OAuth dance and passes the user's claims to the
-// app in the x-amzn-oidc-data header.
+// ruleActions is forward, optionally preceded by Google sign-in through the
+// self-hosted Dex OIDC broker. The ALB handles the whole OAuth dance and
+// passes the user's claims to the app in the x-amzn-oidc-data header. The
+// client secret is a Secrets Manager dynamic reference, resolved by
+// CloudFormation at deploy time, so it never lands in the template.
 func ruleActions(s Spec) []map[string]any {
 	forward := map[string]any{"Type": "forward", "TargetGroupArn": ref("TargetGroup", "")}
 	if !s.RequireAuth {
 		return []map[string]any{forward}
 	}
+	issuer := strings.TrimRight(s.OIDCIssuer, "/")
 	forward["Order"] = 2
 	return []map[string]any{{
-		"Type":  "authenticate-cognito",
+		"Type":  "authenticate-oidc",
 		"Order": 1,
-		"AuthenticateCognitoConfig": map[string]any{
-			"UserPoolArn":              s.CognitoPoolArn,
-			"UserPoolClientId":         s.CognitoClientID,
-			"UserPoolDomain":           s.CognitoDomain,
+		"AuthenticateOidcConfig": map[string]any{
+			"Issuer":                issuer,
+			"AuthorizationEndpoint": issuer + "/auth",
+			"TokenEndpoint":         issuer + "/token",
+			"UserInfoEndpoint":      issuer + "/userinfo",
+			"ClientId":              s.OIDCClientID,
+			"ClientSecret":          "{{resolve:secretsmanager:" + s.OIDCClientSecretArn + ":SecretString}}",
 			"OnUnauthenticatedRequest": "authenticate",
 			"Scope":                    "openid email profile",
 			"SessionCookieName":        "RunwayAuth",

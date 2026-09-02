@@ -53,6 +53,16 @@ func main() {
 			logger.Error("aws", "err", err)
 			os.Exit(1)
 		}
+		// The Dex OIDC broker that fronts Google for gated apps. Its gRPC API
+		// is on the private network; a dial failure only disables sign-in
+		// gating, so it never blocks startup.
+		if cfg.DexGRPCEndpoint != "" {
+			if auth, err := awsx.NewDexAuth(cfg.DexGRPCEndpoint); err != nil {
+				logger.Warn("dex broker unavailable; apps cannot require sign-in", "err", err)
+			} else {
+				clients.Auth = auth
+			}
+		}
 	}
 
 	dbURL, err := deploy.ControlPlaneDatabaseURL(ctx, cfg, clients)
@@ -87,6 +97,9 @@ func main() {
 	}
 
 	dep := deploy.New(cfg, st, gh, clients, prov, logger)
+	if err := dep.EnsureDexDatabase(ctx); err != nil {
+		logger.Warn("dex database provisioning failed; sign-in gating may be unavailable until fixed", "err", err)
+	}
 	if err := dep.EnsureAuth(ctx); err != nil {
 		logger.Warn("sign-in gating setup failed; apps cannot require sign-in until fixed", "err", err)
 	}

@@ -172,7 +172,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"githubAppConfigured": s.gh.Configured(),
 		"githubInstallUrl":    installURL,
 		"authGating":          s.deploy.AuthGatingAvailable(),
-		"authRedirectUri":     s.deploy.CognitoRedirectURI(),
+		"authRedirectUri":     s.deploy.AuthBrokerRedirectURI(),
 	})
 }
 

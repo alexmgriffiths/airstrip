@@ -1,0 +1,38 @@
+# Rendered by entrypoint.sh from environment variables at container start.
+issuer: ${DEX_ISSUER}
+
+storage:
+  type: postgres
+  config:
+    host: ${DEX_DB_HOST}
+    port: ${DEX_DB_PORT}
+    database: ${DEX_DB_NAME}
+    user: ${DEX_DB_USER}
+    password: ${DEX_DB_PASSWORD}
+    ssl:
+      mode: require
+
+web:
+  http: ${DEX_HTTP_ADDR}
+
+grpc:
+  # Plaintext, reachable only from the control plane's security group in-VPC.
+  addr: ${DEX_GRPC_ADDR}
+
+oauth2:
+  skipApprovalScreen: true
+
+# The one "runway-apps" client is created and kept in sync by the control
+# plane over the gRPC API above, so there are no static clients here.
+staticClients: []
+
+connectors:
+- type: google
+  id: google
+  name: Google
+  config:
+    clientID: ${DEX_GOOGLE_ID}
+    clientSecret: ${DEX_GOOGLE_SECRET}
+    redirectURI: ${DEX_GOOGLE_REDIRECT}
+    hostedDomains:
+    - ${DEX_ALLOWED_DOMAIN}

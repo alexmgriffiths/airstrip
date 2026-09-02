@@ -93,22 +93,43 @@ func main() {
 		Vpc:        net.Vpc,
 	})
 
-	_ = stacks.NewControlPlaneStack(app, core.StackName("control-plane"), &stacks.ControlPlaneStackProps{
+	// The self-hosted Dex OIDC broker that fronts Google for gated apps. It is
+	// the single Google OAuth client, so Google only ever needs one redirect
+	// URI. The control plane keeps its one client's redirect-URI list in sync.
+	dex := stacks.NewDexStack(app, core.StackName("dex"), &stacks.DexStackProps{
 		StackProps:        stackProps(),
 		Core:              core,
 		Vpc:               net.Vpc,
 		Cluster:           platform.Cluster,
 		HttpsListener:     edge.HttpsListener,
 		AlbSecurityGrp:    edge.AlbSecurityGroup,
+		Namespace:         platform.Namespace,
 		DbSecurityGroupId: *data.DbSecurityGroup.SecurityGroupId(),
-		DbSecretArn:       data.SecretArn,
-		DbHost:            data.Host,
-		DbPort:            data.Port,
-		BuildProject:      *build.Project.ProjectName(),
-		BuildLogGroup:     build.LogGroupName,
 		ImageTag:          envOr("IMAGE_TAG", "latest"),
-		GitHubOrg:         envOr("GITHUB_ORG", "fufild"),
 		AllowedEmailDom:   envOr("ALLOWED_EMAIL_DOMAIN", "fufild.com"),
+	})
+
+	_ = stacks.NewControlPlaneStack(app, core.StackName("control-plane"), &stacks.ControlPlaneStackProps{
+		StackProps:         stackProps(),
+		Core:               core,
+		Vpc:                net.Vpc,
+		Cluster:            platform.Cluster,
+		HttpsListener:      edge.HttpsListener,
+		AlbSecurityGrp:     edge.AlbSecurityGroup,
+		DbSecurityGroupId:  *data.DbSecurityGroup.SecurityGroupId(),
+		DbSecretArn:        data.SecretArn,
+		DbHost:             data.Host,
+		DbPort:             data.Port,
+		BuildProject:       *build.Project.ProjectName(),
+		BuildLogGroup:      build.LogGroupName,
+		ImageTag:           envOr("IMAGE_TAG", "latest"),
+		GitHubOrg:          envOr("GITHUB_ORG", "fufild"),
+		AllowedEmailDom:    envOr("ALLOWED_EMAIL_DOMAIN", "fufild.com"),
+		DexIssuer:          dex.Issuer,
+		DexClientID:        dex.ClientID,
+		DexClientSecretArn: *dex.ClientSecret.SecretArn(),
+		DexClientSecret:    dex.ClientSecret,
+		DexGRPCEndpoint:    dex.GRPCEndpoint,
 	})
 
 	app.Synth(nil)
