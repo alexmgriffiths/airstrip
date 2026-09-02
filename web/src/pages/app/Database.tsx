@@ -8,6 +8,7 @@ export function Database() {
   return (
     <div className="stack" style={{ gap: 16 }}>
       <Postgres />
+      <Storage />
       <Cache />
     </div>
   )
@@ -126,6 +127,101 @@ function Cache() {
         <div>
           <button className="btn btn--primary" onClick={() => void toggle(true)} disabled={busy || app.status === 'deleting'}>
             {busy ? 'Adding…' : 'Add Redis'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const RETENTION: { days: number; label: string }[] = [
+  { days: 30, label: '30 days' },
+  { days: 90, label: '90 days' },
+  { days: 365, label: '1 year' },
+  { days: 0, label: 'Keep forever' },
+]
+
+function Storage() {
+  const { app, reloadApp } = useApp()
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  const [days, setDays] = useState<number>(app.hasStorage ? app.storageRetentionDays : 90)
+
+  async function apply(enable: boolean) {
+    setBusy(true)
+    try {
+      if (enable) await api.enableStorage(app.name, days)
+      else await api.disableStorage(app.name)
+      toast.notify(enable ? 'Storage ready. Redeploying with S3_BUCKET set.' : 'Storage removed. Redeploying.')
+      await reloadApp()
+    } catch (e) {
+      toast.fail(e instanceof ApiError ? e.message : 'Could not change storage.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const retentionSelect = (
+    <select className="select" style={{ width: 180 }} value={days} onChange={(e) => setDays(Number(e.target.value))} disabled={busy}>
+      {RETENTION.map((r) => (
+        <option key={r.days} value={r.days}>
+          {r.label}
+        </option>
+      ))}
+    </select>
+  )
+
+  if (app.hasStorage) {
+    const changed = days !== app.storageRetentionDays
+    return (
+      <div className="card">
+        <div className="card__body stack">
+          <div className="row">
+            <span className="badge badge--live">Attached</span>
+            <h2>Storage</h2>
+          </div>
+          <p className="muted">
+            A private S3 bucket, <code>{app.storageBucket}</code>, available inside the app as <code>S3_BUCKET</code>{' '}
+            (and <code>S3_REGION</code>). No keys to manage: the AWS SDK picks up the app's own role, which can reach this
+            bucket and nothing else. Public access is blocked.
+          </p>
+          <div className="row row--wrap" style={{ gap: 8 }}>
+            <span className="small">Objects expire after</span>
+            {retentionSelect}
+            {changed && (
+              <button className="btn btn--primary btn--sm" onClick={() => void apply(true)} disabled={busy}>
+                Save
+              </button>
+            )}
+          </div>
+          {app.storageRetentionDays === 0 && (
+            <p className="small dim">Set to keep forever. If the app is deleted, the bucket is kept too.</p>
+          )}
+          <div>
+            <ConfirmButton
+              label="Remove storage"
+              question={app.storageRetentionDays === 0 ? 'Remove storage? The bucket is kept.' : 'Remove storage and delete everything in it?'}
+              onConfirm={() => apply(false)}
+              disabled={busy || app.status === 'deleting'}
+            />
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="card">
+      <div className="card__body stack">
+        <h2>Add storage</h2>
+        <p className="muted">
+          A private S3 bucket for uploads and files, handed to the app as <code>S3_BUCKET</code>. Pick how long objects
+          should live; choose "keep forever" for a long-lived internal tool.
+        </p>
+        <div className="row row--wrap" style={{ gap: 8 }}>
+          {retentionSelect}
+          <button className="btn btn--primary" onClick={() => void apply(true)} disabled={busy || app.status === 'deleting'}>
+            {busy ? 'Adding…' : 'Add storage'}
           </button>
         </div>
       </div>

@@ -18,6 +18,7 @@ path of least resistance now lands inside the controls instead of around them.
 | Onboarding | GitHub App installed on the `fufild` org. Users pick a repo in the UI; pushes to the default branch deploy automatically. |
 | Builds | Cloud Native Buildpacks in CodeBuild: Heroku's builder for dynamic apps (it installs `node_modules` in place, which Next.js/Turbopack requires), Paketo for static sites (nginx via its web-servers buildpack). A repo `Dockerfile` is honored verbatim. Railpack and Nixpacks were rejected as Railway projects. |
 | Deploy unit | One CloudFormation stack per app, synthesized by the control plane from a fixed template. Delete is one call and drift is visible. |
+| Storage | Opt-in private S3 bucket per app in its own stack, public access blocked, `S3_BUCKET` injected, task role scoped to that bucket. Retention is per app: 30/90/365 days or keep forever; a kept-forever bucket survives app deletion. |
 | Data | One shared Postgres. An app that asks for a database gets its own `DATABASE` and `ROLE`; the URL is written to SSM. Redis is an opt-in sidecar inside the app's own task (`localhost:6379`, nothing shared, no persistence). |
 | Secrets | Only SSM SecureString under `/runway/sandbox/apps/{app}/*`. The control plane never stores values, only key names and who changed them. Task roles can read only their own prefix. |
 | Auth | Google SSO restricted to the `fufild.com` domain. `member` manages their own apps, `admin` sees everything. |
@@ -144,7 +145,7 @@ written to `audit_log`.
 One stack named `runway-app-{name}`, owned by the control plane, containing:
 
 - Security group: ingress only from the ALB security group on the app port; egress all (NAT).
-- Task role: `ssm:GetParameters` on `/runway/sandbox/apps/{name}/*` and `kms:Decrypt` on the SSM key. Nothing else.
+- Task role: no permissions by default. With the storage add-on, read/write on the app's own bucket only. (Secrets are fetched by the execution role, not the task role.)
 - Execution role: ECR pull, CloudWatch logs, and the same SSM read (for `secrets:` injection).
 - Task definition: Fargate, ARM64, `cpu`/`memory` from the app with server-side ceilings (max 1024 / 2048), non-root user expected from the image, read-only root filesystem where the builder allows, `PORT=8080`.
 - Service: desired count from the app (max 2), Fargate Spot via capacity provider strategy, rolling deploy, circuit breaker with rollback, ECS Exec disabled by default.

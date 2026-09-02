@@ -99,6 +99,9 @@ export type App = {
   hasDatabase: boolean
   hasCache: boolean
   requireAuth: boolean
+  hasStorage: boolean
+  storageRetentionDays: number
+  storageBucket?: string
   status: AppStatus
   createdAt: string
   updatedAt: string

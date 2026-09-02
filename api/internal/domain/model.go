@@ -64,6 +64,9 @@ type App struct {
 	HasCache     bool // a Redis sidecar runs in the task, reachable at localhost:6379
 	RequireAuth  bool // ALB requires a fufild.com Google sign-in before forwarding
 
+	HasStorage           bool // a private S3 bucket exists for the app
+	StorageRetentionDays int  // objects expire after this many days; 0 = keep forever
+
 	Status    AppStatus
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -235,7 +238,7 @@ func ValidEnvKey(key string) error {
 		return fmt.Errorf("%q is not a valid variable name (UPPER_SNAKE_CASE, max 64 chars)", key)
 	}
 	switch key {
-	case "PORT", "DATABASE_URL", "REDIS_URL":
+	case "PORT", "DATABASE_URL", "REDIS_URL", "S3_BUCKET", "S3_REGION":
 		return fmt.Errorf("%s is managed by the platform", key)
 	}
 	return nil
@@ -295,6 +298,20 @@ func ValidateSizing(cpu, memoryMB, replicas int) error {
 		return fmt.Errorf("replicas must be between 0 and %d", MaxReplicas)
 	}
 	return nil
+}
+
+// StorageRetentionOptions are the retention windows the UI offers, in days.
+// 0 means keep forever, for apps that outgrow "sandbox" without ever
+// holding customer data.
+var StorageRetentionOptions = []int{30, 90, 365, 0}
+
+func ValidRetention(days int) error {
+	for _, d := range StorageRetentionOptions {
+		if d == days {
+			return nil
+		}
+	}
+	return fmt.Errorf("retention must be one of %v days (0 = forever)", StorageRetentionOptions)
 }
 
 func ValidPort(p int) error {

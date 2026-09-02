@@ -12,6 +12,7 @@ import (
 	"runway/api/internal/awsx"
 	"runway/api/internal/deploy"
 	"runway/api/internal/domain"
+	"runway/api/internal/stacktemplate"
 	"runway/api/internal/store"
 )
 
@@ -84,6 +85,9 @@ type appJSON struct {
 	HasDatabase      bool            `json:"hasDatabase"`
 	HasCache         bool            `json:"hasCache"`
 	RequireAuth      bool            `json:"requireAuth"`
+	HasStorage       bool            `json:"hasStorage"`
+	StorageRetention int             `json:"storageRetentionDays"`
+	StorageBucket    string          `json:"storageBucket,omitempty"`
 	Status           string          `json:"status"`
 	CreatedAt        time.Time       `json:"createdAt"`
 	UpdatedAt        time.Time       `json:"updatedAt"`
@@ -97,7 +101,10 @@ func (s *Server) toApp(r *http.Request, a domain.App) appJSON {
 		RepoID: a.RepoID, RepoFullName: a.RepoFullName, DefaultBranch: a.DefaultBranch, RootDir: a.RootDir,
 		Framework: a.Framework, Builder: string(a.Builder), BuildCommand: a.BuildCommand, StartCommand: a.StartCommand,
 		OutputDir: a.OutputDir, Port: a.Port, HealthPath: a.HealthPath, CPU: a.CPU, MemoryMB: a.MemoryMB,
-		Replicas: a.Replicas, HasDatabase: a.HasDatabase, HasCache: a.HasCache, RequireAuth: a.RequireAuth, Status: string(a.Status), CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
+		Replicas: a.Replicas, HasDatabase: a.HasDatabase, HasCache: a.HasCache, RequireAuth: a.RequireAuth, HasStorage: a.HasStorage, StorageRetention: a.StorageRetentionDays, Status: string(a.Status), CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
+	}
+	if a.HasStorage {
+		j.StorageBucket = stacktemplate.BucketName(s.cfg.PlatformName, a.Name, s.cfg.AWSAccountID)
 	}
 	if d, err := s.store.LatestDeployment(r.Context(), a.ID); err == nil {
 		dj := toDeployment(d)
@@ -541,6 +548,33 @@ func (s *Server) handleProvisionDatabase(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"provisioned": true})
+}
+
+func (s *Server) handleEnableStorage(w http.ResponseWriter, r *http.Request, app domain.App) {
+	u, _ := auth.UserFrom(r.Context())
+	var b struct {
+		RetentionDays int `json:"retentionDays"`
+	}
+	if err := decode(w, r, &b); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, err := s.deploy.SetStorage(r.Context(), u, app, true, b.RetentionDays)
+	if err != nil {
+		s.failValidation(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.toApp(r, updated))
+}
+
+func (s *Server) handleDisableStorage(w http.ResponseWriter, r *http.Request, app domain.App) {
+	u, _ := auth.UserFrom(r.Context())
+	updated, err := s.deploy.SetStorage(r.Context(), u, app, false, 0)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.toApp(r, updated))
 }
 
 func (s *Server) handleEnableCache(w http.ResponseWriter, r *http.Request, app domain.App) {

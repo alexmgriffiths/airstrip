@@ -9,7 +9,7 @@ import (
 
 const appCols = `a.id, a.name, a.owner_id, u.email, a.repo_id, a.repo_full_name, a.installation_id, a.default_branch,
 	a.framework, a.builder, a.build_command, a.start_command, a.output_dir, a.port, a.health_path, a.root_dir,
-	a.cpu, a.memory_mb, a.replicas, a.rule_priority, a.has_database, a.has_cache, a.require_auth, a.status, a.created_at, a.updated_at`
+	a.cpu, a.memory_mb, a.replicas, a.rule_priority, a.has_database, a.has_cache, a.require_auth, a.has_storage, a.storage_retention_days, a.status, a.created_at, a.updated_at`
 
 const appFrom = ` FROM apps a JOIN users u ON u.id = a.owner_id `
 
@@ -17,7 +17,7 @@ func scanApp(row interface{ Scan(...any) error }) (domain.App, error) {
 	var a domain.App
 	err := row.Scan(&a.ID, &a.Name, &a.OwnerID, &a.OwnerEmail, &a.RepoID, &a.RepoFullName, &a.InstallationID, &a.DefaultBranch,
 		&a.Framework, &a.Builder, &a.BuildCommand, &a.StartCommand, &a.OutputDir, &a.Port, &a.HealthPath, &a.RootDir,
-		&a.CPU, &a.MemoryMB, &a.Replicas, &a.RulePriority, &a.HasDatabase, &a.HasCache, &a.RequireAuth, &a.Status, &a.CreatedAt, &a.UpdatedAt)
+		&a.CPU, &a.MemoryMB, &a.Replicas, &a.RulePriority, &a.HasDatabase, &a.HasCache, &a.RequireAuth, &a.HasStorage, &a.StorageRetentionDays, &a.Status, &a.CreatedAt, &a.UpdatedAt)
 	return a, wrapNotFound(err)
 }
 
@@ -146,6 +146,11 @@ func (s *Store) SetAppStatus(ctx context.Context, id string, status domain.AppSt
 
 func (s *Store) SetAppHasDatabase(ctx context.Context, id string, has bool) error {
 	_, err := s.pool.Exec(ctx, `UPDATE apps SET has_database=$2, updated_at=now() WHERE id=$1`, id, has)
+	return err
+}
+
+func (s *Store) SetAppStorage(ctx context.Context, id string, has bool, retentionDays int) error {
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET has_storage=$2, storage_retention_days=$3, updated_at=now() WHERE id=$1`, id, has, retentionDays)
 	return err
 }
 

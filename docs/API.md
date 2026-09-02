@@ -99,6 +99,9 @@ type App = {
   hasDatabase: boolean;
   hasCache: boolean;         // Redis sidecar in the task, REDIS_URL=redis://localhost:6379
   requireAuth: boolean;      // ALB requires a fufild.com Google sign-in before forwarding
+  hasStorage: boolean;       // private S3 bucket; S3_BUCKET and S3_REGION injected
+  storageRetentionDays: number; // 30 | 90 | 365 | 0 (forever)
+  storageBucket?: string;
   status: "new" | "active" | "deleting";
   createdAt: string;
   updatedAt: string;
@@ -141,6 +144,8 @@ type Deployment = {
 | PUT | `/api/v1/apps/{name}/env` | `{ "vars": { "KEY": "value", ... } }` → `EnvVar[]`. Upserts. Values go straight to SSM. |
 | DELETE | `/api/v1/apps/{name}/env/{key}` | `204` |
 | POST | `/api/v1/apps/{name}/database` | Provisions a database + role, sets `DATABASE_URL` → `{ "provisioned": true }`. Idempotent. |
+| POST | `/api/v1/apps/{name}/storage` | `{ "retentionDays": 30 \| 90 \| 365 \| 0 }` adds a private bucket (or changes retention) and redeploys → `App`. |
+| DELETE | `/api/v1/apps/{name}/storage` | Removes it; the bucket is deleted unless retention was forever → `App`. |
 | POST | `/api/v1/apps/{name}/cache` | Adds a Redis sidecar to the task and redeploys → `App`. |
 | DELETE | `/api/v1/apps/{name}/cache` | Removes it and redeploys → `App`. |
 | GET | `/api/v1/apps/{name}/audit` | `AuditEvent[]`, newest first. |

@@ -184,33 +184,35 @@ func (s *Service) pollBuild(ctx context.Context, app domain.App, d domain.Deploy
 
 func (s *Service) spec(app domain.App, imageURI string, keys []string) stacktemplate.Spec {
 	return stacktemplate.Spec{
-		Platform:        s.cfg.PlatformName,
-		Stage:           s.cfg.Stage,
-		AppName:         app.Name,
-		Hostname:        s.hostname(app),
-		ImageURI:        imageURI,
-		Port:            app.Port,
-		HealthPath:      app.HealthPath,
-		CPU:             app.CPU,
-		MemoryMB:        app.MemoryMB,
-		Replicas:        app.Replicas,
-		Region:          s.cfg.AWSRegion,
-		AccountID:       s.cfg.AWSAccountID,
-		VpcID:           s.cfg.VpcID,
-		SubnetIDs:       s.cfg.PrivateSubnetIDs,
-		ClusterName:     s.cfg.ECSCluster,
-		ListenerArn:     s.cfg.AlbListenerArn,
-		AlbSgID:         s.cfg.AlbSgID,
-		DbSgID:          s.cfg.DbSgID,
-		HasDatabase:     app.HasDatabase,
-		HasCache:        app.HasCache,
-		RequireAuth:     app.RequireAuth,
-		CognitoPoolArn:  s.cfg.CognitoPoolArn,
-		CognitoClientID: s.cognitoClientID,
-		CognitoDomain:   s.cfg.CognitoDomainPrefix,
-		RulePriority:    app.RulePriority,
-		SSMParamPrefix:  s.paramPrefix(app),
-		SecretKeys:      keys,
+		Platform:         s.cfg.PlatformName,
+		Stage:            s.cfg.Stage,
+		AppName:          app.Name,
+		Hostname:         s.hostname(app),
+		ImageURI:         imageURI,
+		Port:             app.Port,
+		HealthPath:       app.HealthPath,
+		CPU:              app.CPU,
+		MemoryMB:         app.MemoryMB,
+		Replicas:         app.Replicas,
+		Region:           s.cfg.AWSRegion,
+		AccountID:        s.cfg.AWSAccountID,
+		VpcID:            s.cfg.VpcID,
+		SubnetIDs:        s.cfg.PrivateSubnetIDs,
+		ClusterName:      s.cfg.ECSCluster,
+		ListenerArn:      s.cfg.AlbListenerArn,
+		AlbSgID:          s.cfg.AlbSgID,
+		DbSgID:           s.cfg.DbSgID,
+		HasDatabase:      app.HasDatabase,
+		HasCache:         app.HasCache,
+		RequireAuth:      app.RequireAuth,
+		HasStorage:       app.HasStorage,
+		StorageRetention: app.StorageRetentionDays,
+		CognitoPoolArn:   s.cfg.CognitoPoolArn,
+		CognitoClientID:  s.cognitoClientID,
+		CognitoDomain:    s.cfg.CognitoDomainPrefix,
+		RulePriority:     app.RulePriority,
+		SSMParamPrefix:   s.paramPrefix(app),
+		SecretKeys:       keys,
 	}
 }
 
@@ -328,6 +330,15 @@ func (s *Service) finishDelete(ctx context.Context, app domain.App) error {
 		app.RequireAuth = false
 		if err := s.syncAuthCallback(ctx, app); err != nil {
 			s.log.Warn("remove cognito callback", "app", app.Name, "err", err)
+		}
+	}
+	if app.HasStorage && s.aws.Buckets != nil {
+		bucket := stacktemplate.BucketName(s.cfg.PlatformName, app.Name, s.cfg.AWSAccountID)
+		if app.StorageRetentionDays == 0 {
+			s.log.Info("bucket kept: app chose keep-forever", "app", app.Name, "bucket", bucket)
+			_ = s.store.Audit(ctx, domain.AuditEvent{ActorEmail: "platform", Action: "storage.retained", AppName: app.Name, Detail: map[string]any{"bucket": bucket}})
+		} else if err := s.aws.Buckets.EmptyAndDelete(ctx, bucket); err != nil {
+			return fmt.Errorf("delete bucket: %w", err)
 		}
 	}
 	if app.HasDatabase && s.db != nil {

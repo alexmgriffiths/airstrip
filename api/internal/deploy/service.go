@@ -546,6 +546,53 @@ func (s *Service) SetCache(ctx context.Context, actor domain.User, app domain.Ap
 	return s.store.GetAppByID(ctx, app.ID)
 }
 
+// --- storage -----------------------------------------------------------------
+
+// SetStorage adds (or re-configures) or removes the app's private bucket.
+// The bucket itself is created by the app's stack; on removal it is retained
+// by CloudFormation and deleted here unless retention is "forever".
+func (s *Service) SetStorage(ctx context.Context, actor domain.User, app domain.App, enabled bool, retentionDays int) (domain.App, error) {
+	if s.aws == nil {
+		return domain.App{}, ErrAWSUnavailable
+	}
+	if enabled {
+		if err := domain.ValidRetention(retentionDays); err != nil {
+			return domain.App{}, err
+		}
+	} else {
+		retentionDays = app.StorageRetentionDays
+	}
+	if app.HasStorage == enabled && app.StorageRetentionDays == retentionDays {
+		return app, nil
+	}
+	wasEnabled, oldRetention := app.HasStorage, app.StorageRetentionDays
+	if err := s.store.SetAppStorage(ctx, app.ID, enabled, retentionDays); err != nil {
+		return domain.App{}, err
+	}
+	action := "storage.enable"
+	if !enabled {
+		action = "storage.disable"
+	} else if wasEnabled {
+		action = "storage.retention"
+	}
+	s.audit(ctx, actor, action, &app, map[string]any{"retentionDays": retentionDays})
+	app.HasStorage, app.StorageRetentionDays = enabled, retentionDays
+	if err := s.redeployIfLive(ctx, app, actor.Email); err != nil {
+		s.log.Warn("redeploy after storage change", "app", app.Name, "err", err)
+	}
+	if wasEnabled && !enabled && oldRetention != 0 && s.aws.Buckets != nil {
+		// The stack update drops the (retained) bucket resource; remove the
+		// bucket itself once the rollout no longer references it.
+		go func() {
+			bucket := stacktemplate.BucketName(s.cfg.PlatformName, app.Name, s.cfg.AWSAccountID)
+			if err := s.aws.Buckets.EmptyAndDelete(context.Background(), bucket); err != nil {
+				s.log.Warn("delete bucket after storage removal", "bucket", bucket, "err", err)
+			}
+		}()
+	}
+	return s.store.GetAppByID(ctx, app.ID)
+}
+
 // --- deployments -------------------------------------------------------------
 
 // Trigger creates a deployment. With imageURI set the build is skipped and

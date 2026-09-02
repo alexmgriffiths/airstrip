@@ -31,24 +31,26 @@ type Spec struct {
 	Replicas   int
 
 	// Platform wiring.
-	Region          string
-	AccountID       string
-	VpcID           string
-	SubnetIDs       []string
-	ClusterName     string
-	ListenerArn     string
-	AlbSgID         string
-	DbSgID          string // ingress added only when HasDatabase
-	HasDatabase     bool
-	HasCache        bool // add a Redis sidecar container
-	RequireAuth     bool // ALB authenticate-cognito before forwarding
-	CognitoPoolArn  string
-	CognitoClientID string
-	CognitoDomain   string // hosted UI domain prefix
-	RulePriority    int
-	SSMParamPrefix  string   // /runway/sandbox/apps/{app}
-	SecretKeys      []string // env var names, one SSM SecureString each
-	LogRetentionDay int
+	Region           string
+	AccountID        string
+	VpcID            string
+	SubnetIDs        []string
+	ClusterName      string
+	ListenerArn      string
+	AlbSgID          string
+	DbSgID           string // ingress added only when HasDatabase
+	HasDatabase      bool
+	HasCache         bool // add a Redis sidecar container
+	RequireAuth      bool // ALB authenticate-cognito before forwarding
+	HasStorage       bool // private S3 bucket + scoped task-role policy
+	StorageRetention int  // days; 0 = no expiry
+	CognitoPoolArn   string
+	CognitoClientID  string
+	CognitoDomain    string // hosted UI domain prefix
+	RulePriority     int
+	SSMParamPrefix   string   // /runway/sandbox/apps/{app}
+	SecretKeys       []string // env var names, one SSM SecureString each
+	LogRetentionDay  int
 }
 
 // StackName is the CloudFormation stack name for an app.
@@ -83,6 +85,13 @@ func Render(s Spec) (string, error) {
 	}
 	if s.HasCache {
 		env = append(env, map[string]string{"Name": "REDIS_URL", "Value": "redis://localhost:6379"})
+	}
+	bucket := BucketName(s.Platform, s.AppName, s.AccountID)
+	if s.HasStorage {
+		env = append(env,
+			map[string]string{"Name": "S3_BUCKET", "Value": bucket},
+			map[string]string{"Name": "S3_REGION", "Value": s.Region},
+		)
 	}
 
 	secrets := make([]map[string]string, 0, len(keys))
@@ -249,6 +258,39 @@ func Render(s Spec) (string, error) {
 		},
 	}
 
+	if s.HasStorage {
+		props := map[string]any{
+			"BucketName": bucket,
+			"PublicAccessBlockConfiguration": map[string]bool{
+				"BlockPublicAcls": true, "BlockPublicPolicy": true, "IgnorePublicAcls": true, "RestrictPublicBuckets": true,
+			},
+			"OwnershipControls": map[string]any{"Rules": []map[string]string{{"ObjectOwnership": "BucketOwnerEnforced"}}},
+			"BucketEncryption": map[string]any{"ServerSideEncryptionConfiguration": []map[string]any{{
+				"ServerSideEncryptionByDefault": map[string]string{"SSEAlgorithm": "AES256"},
+			}}},
+			"Tags": tags,
+		}
+		if s.StorageRetention > 0 {
+			props["LifecycleConfiguration"] = map[string]any{"Rules": []map[string]any{{
+				"Id": "expire", "Status": "Enabled", "ExpirationInDays": s.StorageRetention,
+				"AbortIncompleteMultipartUpload": map[string]int{"DaysAfterInitiation": 7},
+			}}}
+		}
+		// Retained on stack delete: the control plane empties and removes it
+		// unless the app chose "keep forever".
+		resources["Bucket"] = map[string]any{"Type": "AWS::S3::Bucket", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain", "Properties": props}
+		resources["TaskRole"].(map[string]any)["Properties"].(map[string]any)["Policies"] = []map[string]any{{
+			"PolicyName": "app-bucket",
+			"PolicyDocument": map[string]any{
+				"Version": "2012-10-17",
+				"Statement": []map[string]any{
+					{"Effect": "Allow", "Action": []string{"s3:ListBucket", "s3:GetBucketLocation"}, "Resource": "arn:aws:s3:::" + bucket},
+					{"Effect": "Allow", "Action": []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"}, "Resource": "arn:aws:s3:::" + bucket + "/*"},
+				},
+			},
+		}}
+	}
+
 	if s.HasDatabase && s.DbSgID != "" {
 		resources["DbIngress"] = map[string]any{
 			"Type": "AWS::EC2::SecurityGroupIngress",
@@ -279,6 +321,16 @@ func Render(s Spec) (string, error) {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// BucketName is deterministic and globally unique: {platform}-app-{app}-{account},
+// trimmed to S3's 63-character limit.
+func BucketName(platform, app, account string) string {
+	name := platform + "-app-" + app
+	if max := 63 - len(account) - 1; len(name) > max {
+		name = strings.TrimRight(name[:max], "-")
+	}
+	return name + "-" + account
 }
 
 // ruleActions is forward, optionally preceded by Google sign-in via Cognito.

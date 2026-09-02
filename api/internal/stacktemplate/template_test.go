@@ -111,6 +111,30 @@ func TestRequireAuth(t *testing.T) {
 	}
 }
 
+func TestStorage(t *testing.T) {
+	s := spec()
+	s.HasStorage, s.StorageRetention = true, 90
+	out, _ := Render(s)
+	for _, want := range []string{`"AWS::S3::Bucket"`, `"ExpirationInDays": 90`, `"S3_BUCKET"`, `"BlockPublicAcls": true`, `"DeletionPolicy": "Retain"`, `arn:aws:s3:::runway-app-demo-123456789012/*`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %s", want)
+		}
+	}
+	s.StorageRetention = 0
+	out, _ = Render(s)
+	if strings.Contains(out, "LifecycleConfiguration") {
+		t.Fatal("forever must have no lifecycle rule")
+	}
+	if strings.Contains(spec_plain(), "AWS::S3::Bucket") {
+		t.Fatal("no bucket by default")
+	}
+	if n := BucketName("runway", strings.Repeat("a", 40), "123456789012"); len(n) > 63 {
+		t.Fatalf("bucket name too long: %d", len(n))
+	}
+}
+
+func spec_plain() string { out, _ := Render(spec()); return out }
+
 func TestValidate(t *testing.T) {
 	s := spec()
 	s.ImageURI = ""

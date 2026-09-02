@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
@@ -36,6 +37,7 @@ type Clients struct {
 	Logs    Logs
 	Secrets Secrets
 	Auth    Auth
+	Buckets Buckets
 }
 
 // Load creates real clients from the default credential chain.
@@ -52,6 +54,7 @@ func Load(ctx context.Context, region string) (*Clients, error) {
 		Logs:    &logClient{c: cloudwatchlogs.NewFromConfig(cfg)},
 		Secrets: &secretClient{c: secretsmanager.NewFromConfig(cfg)},
 		Auth:    &authClient{c: cognitoidentityprovider.NewFromConfig(cfg)},
+		Buckets: &bucketClient{c: s3.NewFromConfig(cfg)},
 	}, nil
 }
 

@@ -88,6 +88,9 @@ export const api = {
 
   provisionDatabase: (name: string) =>
     request<{ provisioned: boolean }>('POST', `/api/v1/apps/${enc(name)}/database`),
+  enableStorage: (name: string, retentionDays: number) =>
+    request<App>('POST', `/api/v1/apps/${enc(name)}/storage`, { retentionDays }),
+  disableStorage: (name: string) => request<App>('DELETE', `/api/v1/apps/${enc(name)}/storage`),
   enableCache: (name: string) => request<App>('POST', `/api/v1/apps/${enc(name)}/cache`),
   disableCache: (name: string) => request<App>('DELETE', `/api/v1/apps/${enc(name)}/cache`),
   appAudit: (name: string) => request<AuditEvent[]>('GET', `/api/v1/apps/${enc(name)}/audit`),
