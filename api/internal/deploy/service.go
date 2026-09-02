@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"strings"
 	"time"
 
@@ -72,41 +71,6 @@ func (s *Service) EnsureAuth(ctx context.Context) error {
 
 // AuthGatingAvailable reports whether apps can require sign-in.
 func (s *Service) AuthGatingAvailable() bool { return s.authReady }
-
-// EnsureDexDatabase provisions the Dex broker's own database on the shared
-// Postgres and parks its connection under /{platform}/{stage}/dex/ as separate
-// SecureString parameters (host, port, name, user, password) that the Dex task
-// reads. Separate fields avoid brittle URL parsing in the container. A no-op
-// without a provisioner or when gating is not configured.
-func (s *Service) EnsureDexDatabase(ctx context.Context) error {
-	if s.aws == nil || s.db == nil || !s.cfg.AuthGatingConfigured() {
-		return nil
-	}
-	rawURL, err := s.db.Create(ctx, "dex")
-	if err != nil {
-		return fmt.Errorf("provision dex database: %w", err)
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return fmt.Errorf("parse dex database url: %w", err)
-	}
-	pw, _ := u.User.Password()
-	prefix := "/" + s.cfg.PlatformName + "/" + s.cfg.Stage + "/dex"
-	tags := map[string]string{"platform": s.cfg.PlatformName, "stage": s.cfg.Stage, "component": "dex"}
-	fields := map[string]string{
-		"/DB_HOST":     u.Hostname(),
-		"/DB_PORT":     u.Port(),
-		"/DB_NAME":     strings.TrimPrefix(u.Path, "/"),
-		"/DB_USER":     u.User.Username(),
-		"/DB_PASSWORD": pw,
-	}
-	for suffix, value := range fields {
-		if err := s.aws.SSM.PutSecure(ctx, prefix+suffix, value, tags); err != nil {
-			return fmt.Errorf("store dex %s: %w", suffix, err)
-		}
-	}
-	return nil
-}
 
 // AuthBrokerRedirectURI is the one redirect URI to register in the Google
 // OAuth client, shared by every gated app: Dex's callback.

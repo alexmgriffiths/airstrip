@@ -4,9 +4,7 @@
 # secrets, so nothing sensitive is baked into the image or the config template.
 set -euo pipefail
 
-: "${DEX_ISSUER:?}" "${DEX_DB_HOST:?}" "${DEX_DB_NAME:?}" "${DEX_DB_USER:?}" "${DEX_DB_PASSWORD:?}"
-: "${DEX_GOOGLE_ID:?}" "${DEX_GOOGLE_SECRET:?}"
-export DEX_DB_PORT="${DEX_DB_PORT:-5432}"
+: "${DEX_ISSUER:?}" "${DEX_GOOGLE_ID:?}" "${DEX_GOOGLE_SECRET:?}"
 export DEX_HTTP_ADDR="${DEX_HTTP_ADDR:-0.0.0.0:5556}"
 export DEX_GRPC_ADDR="${DEX_GRPC_ADDR:-0.0.0.0:5557}"
 export DEX_GOOGLE_REDIRECT="${DEX_GOOGLE_REDIRECT:-${DEX_ISSUER}/callback}"

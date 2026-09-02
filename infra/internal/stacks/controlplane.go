@@ -111,12 +111,6 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 		Description: jsii.String(core.AppName + " control plane"),
 	})
 	attachControlPlanePolicies(stack, taskRole, appStackRole, core, props)
-	// The control plane provisions Dex's own database on boot and parks its URL
-	// under /{app}/{stage}/dex/ for the Dex task to read.
-	taskRole.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-		Actions:   jsii.Strings("ssm:PutParameter", "ssm:AddTagsToResource"),
-		Resources: jsii.Strings(paramArn(stack, "/"+core.AppName+"/"+core.Stage+"/dex/*")),
-	}))
 
 	// --- task definition -----------------------------------------------------
 	taskDef := awsecs.NewFargateTaskDefinition(stack, jsii.String("TaskDef"), &awsecs.FargateTaskDefinitionProps{

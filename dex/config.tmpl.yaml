@@ -1,16 +1,11 @@
 # Rendered by entrypoint.sh from environment variables at container start.
 issuer: ${DEX_ISSUER}
 
+# In-memory storage: the control plane recreates the one "runway-apps" client
+# over the gRPC API on every boot, so no external database is needed. A Dex
+# restart drops clients and signing keys until the next control-plane sync.
 storage:
-  type: postgres
-  config:
-    host: ${DEX_DB_HOST}
-    port: ${DEX_DB_PORT}
-    database: ${DEX_DB_NAME}
-    user: ${DEX_DB_USER}
-    password: ${DEX_DB_PASSWORD}
-    ssl:
-      mode: require
+  type: memory
 
 web:
   http: ${DEX_HTTP_ADDR}

@@ -104,7 +104,6 @@ func main() {
 		HttpsListener:     edge.HttpsListener,
 		AlbSecurityGrp:    edge.AlbSecurityGroup,
 		Namespace:         platform.Namespace,
-		DbSecurityGroupId: *data.DbSecurityGroup.SecurityGroupId(),
 		ImageTag:          envOr("IMAGE_TAG", "latest"),
 		AllowedEmailDom:   envOr("ALLOWED_EMAIL_DOMAIN", "fufild.com"),
 	})

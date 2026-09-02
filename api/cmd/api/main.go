@@ -97,9 +97,6 @@ func main() {
 	}
 
 	dep := deploy.New(cfg, st, gh, clients, prov, logger)
-	if err := dep.EnsureDexDatabase(ctx); err != nil {
-		logger.Warn("dex database provisioning failed; sign-in gating may be unavailable until fixed", "err", err)
-	}
 	if err := dep.EnsureAuth(ctx); err != nil {
 		logger.Warn("sign-in gating setup failed; apps cannot require sign-in until fixed", "err", err)
 	}

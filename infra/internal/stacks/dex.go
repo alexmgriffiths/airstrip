@@ -27,7 +27,6 @@ type DexStackProps struct {
 	HttpsListener     awselasticloadbalancingv2.IApplicationListener
 	AlbSecurityGrp    awsec2.ISecurityGroup
 	Namespace         awsservicediscovery.IPrivateDnsNamespace
-	DbSecurityGroupId string
 	ImageTag          string
 	AllowedEmailDom   string
 }
@@ -72,13 +71,6 @@ func NewDexStack(scope constructs.Construct, id string, props *DexStackProps) *D
 		},
 	})
 
-	// Dex's own storage database, provisioned by the control plane on boot and
-	// handed to Dex as five SecureString fields under /{app}/{stage}/dex/.
-	dbParam := func(field string) awsssm.IStringParameter {
-		return awsssm.StringParameter_FromSecureStringParameterAttributes(stack, jsii.String("DexDb"+field),
-			&awsssm.SecureStringParameterAttributes{ParameterName: jsii.String("/" + core.AppName + "/" + core.Stage + "/dex/DB_" + field)})
-	}
-
 	googleSecret := awsssm.StringParameter_FromSecureStringParameterAttributes(stack, jsii.String("GoogleSecret"),
 		&awsssm.SecureStringParameterAttributes{ParameterName: jsii.String("/" + core.AppName + "/" + core.Stage + "/control-plane/GOOGLE_CLIENT_SECRET")})
 	googleID := awsssm.StringParameter_FromSecureStringParameterAttributes(stack, jsii.String("GoogleId"),
@@ -122,11 +114,6 @@ func NewDexStack(scope constructs.Construct, id string, props *DexStackProps) *D
 			"DEX_ALLOWED_DOMAIN":    jsii.String(props.AllowedEmailDom),
 		},
 		Secrets: &map[string]awsecs.Secret{
-			"DEX_DB_HOST":       awsecs.Secret_FromSsmParameter(dbParam("HOST")),
-			"DEX_DB_PORT":       awsecs.Secret_FromSsmParameter(dbParam("PORT")),
-			"DEX_DB_NAME":       awsecs.Secret_FromSsmParameter(dbParam("NAME")),
-			"DEX_DB_USER":       awsecs.Secret_FromSsmParameter(dbParam("USER")),
-			"DEX_DB_PASSWORD":   awsecs.Secret_FromSsmParameter(dbParam("PASSWORD")),
 			"DEX_GOOGLE_ID":     awsecs.Secret_FromSsmParameter(googleID),
 			"DEX_GOOGLE_SECRET": awsecs.Secret_FromSsmParameter(googleSecret),
 			"DEX_CLIENT_SECRET": awsecs.Secret_FromSecretsManager(clientSecret, nil),
@@ -146,9 +133,6 @@ func NewDexStack(scope constructs.Construct, id string, props *DexStackProps) *D
 	// gRPC is plaintext but reachable only from inside the VPC (the control
 	// plane's task). No public path exists; nothing outside the VPC routes here.
 	sg.AddIngressRule(awsec2.Peer_Ipv4(props.Vpc.VpcCidrBlock()), awsec2.Port_Tcp(jsii.Number(dexGRPCPort)), jsii.String("grpc from control plane (in-VPC)"), nil)
-
-	dbSg := awsec2.SecurityGroup_FromSecurityGroupId(stack, jsii.String("DbSg"), jsii.String(props.DbSecurityGroupId), &awsec2.SecurityGroupImportOptions{Mutable: jsii.Bool(true)})
-	dbSg.AddIngressRule(awsec2.Peer_SecurityGroupId(sg.SecurityGroupId(), nil), awsec2.Port_Tcp(jsii.Number(5432)), jsii.String("from dex"), nil)
 
 	service := awsecs.NewFargateService(stack, jsii.String("Service"), &awsecs.FargateServiceProps{
 		Cluster:              props.Cluster,
