@@ -1,0 +1,358 @@
+package deploy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"runway/api/internal/awsx"
+	"runway/api/internal/detect"
+	"runway/api/internal/domain"
+	"runway/api/internal/stacktemplate"
+	"runway/api/internal/store"
+)
+
+// Run drives every in-progress deployment and every pending deletion until
+// ctx is cancelled. State lives in Postgres, so a restart resumes where it
+// left off. One control plane replica runs this; if that ever changes, add
+// a lease.
+func (s *Service) Run(ctx context.Context, interval time.Duration) {
+	if s.aws == nil {
+		s.log.Info("deploy worker disabled: AWS not configured")
+		return
+	}
+	s.log.Info("deploy worker started", "interval", interval)
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		s.tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (s *Service) tick(ctx context.Context) {
+	deps, err := s.store.ListInProgress(ctx)
+	if err != nil {
+		s.log.Error("list in-progress deployments", "err", err)
+		return
+	}
+	for _, d := range deps {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := s.step(ctx, d); err != nil {
+			s.log.Error("deployment step failed", "deployment", d.ID, "err", err)
+		}
+	}
+	deleting, err := s.store.ListAppsByStatus(ctx, domain.AppStatusDeleting)
+	if err != nil {
+		s.log.Error("list deleting apps", "err", err)
+		return
+	}
+	for _, app := range deleting {
+		if err := s.finishDelete(ctx, app); err != nil {
+			s.log.Error("app deletion step failed", "app", app.Name, "err", err)
+		}
+	}
+}
+
+// step advances one deployment by at most one state transition.
+func (s *Service) step(ctx context.Context, d domain.Deployment) error {
+	app, err := s.store.GetAppByID(ctx, d.AppID)
+	if errors.Is(err, store.ErrNotFound) {
+		return s.fail(ctx, d, "app no longer exists")
+	}
+	if err != nil {
+		return err
+	}
+	if app.Status == domain.AppStatusDeleting {
+		return s.fail(ctx, d, "app is being deleted")
+	}
+
+	switch {
+	case d.BuildStatus == domain.PhasePending:
+		return s.startBuild(ctx, app, d)
+	case d.BuildStatus == domain.PhaseRunning:
+		return s.pollBuild(ctx, app, d)
+	case d.RolloutStatus == domain.PhasePending:
+		return s.startRollout(ctx, app, d)
+	case d.RolloutStatus == domain.PhaseRunning:
+		return s.pollRollout(ctx, app, d)
+	}
+	return s.fail(ctx, d, fmt.Sprintf("deployment in unexpected state build=%s rollout=%s", d.BuildStatus, d.RolloutStatus))
+}
+
+func (s *Service) fail(ctx context.Context, d domain.Deployment, reason string) error {
+	now := time.Now()
+	if d.BuildStatus == domain.PhasePending || d.BuildStatus == domain.PhaseRunning {
+		d.BuildStatus = domain.PhaseFailed
+	}
+	if d.RolloutStatus != domain.PhaseSucceeded {
+		if d.BuildStatus == domain.PhaseFailed && d.RolloutStatus == domain.PhasePending {
+			d.RolloutStatus = domain.PhaseSkipped
+		} else {
+			d.RolloutStatus = domain.PhaseFailed
+		}
+	}
+	d.StackEvent = reason
+	d.FinishedAt = &now
+	s.log.Warn("deployment failed", "deployment", d.ID, "reason", reason)
+	_ = s.aws.SSM.Delete(ctx, s.tokenParam(d))
+	return s.store.UpdateDeployment(ctx, d)
+}
+
+// --- build -------------------------------------------------------------------
+
+func (s *Service) startBuild(ctx context.Context, app domain.App, d domain.Deployment) error {
+	if !s.gh.Configured() {
+		return s.fail(ctx, d, "GitHub App is not configured")
+	}
+	token, err := s.gh.FreshInstallationToken(ctx, app.InstallationID)
+	if err != nil {
+		return s.fail(ctx, d, "could not get a GitHub token: "+err.Error())
+	}
+	if err := s.aws.SSM.PutSecure(ctx, s.tokenParam(d), token, s.tags(app)); err != nil {
+		return s.fail(ctx, d, "could not stage the build token: "+err.Error())
+	}
+
+	env := map[string]string{
+		"REPO_FULL_NAME": app.RepoFullName,
+		"COMMIT_SHA":     d.CommitSHA,
+		"ROOT_DIR":       app.RootDir,
+		"BUILDER":        string(app.Builder),
+		"BUILD_COMMAND":  app.BuildCommand,
+		"START_COMMAND":  app.StartCommand,
+		"IMAGE_REPO":     s.cfg.ECRRegistry + "/" + s.imageRepo(app),
+		"RUNWAY_APP":     app.Name,
+	}
+	for k, v := range detect.BuildEnv(detect.Builder(app.Builder), app.BuildCommand, app.OutputDir) {
+		env[k] = v
+	}
+
+	buildID, err := s.aws.Build.Start(ctx, s.cfg.CodeBuildProject, env, s.tokenParam(d))
+	if err != nil {
+		return s.fail(ctx, d, "could not start the build: "+err.Error())
+	}
+	d.BuildID = buildID
+	d.BuildStatus = domain.PhaseRunning
+	d.StackEvent = "Building"
+	s.log.Info("build started", "app", app.Name, "deployment", d.Number, "build", buildID)
+	return s.store.UpdateDeployment(ctx, d)
+}
+
+func (s *Service) pollBuild(ctx context.Context, app domain.App, d domain.Deployment) error {
+	res, err := s.aws.Build.Get(ctx, d.BuildID)
+	if err != nil {
+		return err
+	}
+	switch res.Status {
+	case awsx.BuildInProgress:
+		return nil
+	case awsx.BuildFailed:
+		reason := "Build failed"
+		if res.FailedPhase == "POST_BUILD" {
+			f := false
+			d.ScanPassed = &f
+			reason = "Security scan found HIGH or CRITICAL vulnerabilities, or the image push failed"
+		} else if res.FailedPhase != "" {
+			reason = "Build failed in " + strings.ToLower(res.FailedPhase)
+		}
+		return s.fail(ctx, d, reason)
+	}
+	// Succeeded: resolve the digest the buildspec pushed under the commit tag.
+	digest, err := s.aws.Images.Digest(ctx, s.imageRepo(app), d.CommitSHA)
+	if err != nil {
+		return s.fail(ctx, d, "image was not found after the build: "+err.Error())
+	}
+	_ = s.aws.SSM.Delete(ctx, s.tokenParam(d))
+	t := true
+	d.ScanPassed = &t
+	d.ImageURI = digest
+	d.BuildStatus = domain.PhaseSucceeded
+	d.StackEvent = "Built"
+	s.log.Info("build succeeded", "app", app.Name, "deployment", d.Number, "image", digest)
+	return s.store.UpdateDeployment(ctx, d)
+}
+
+// --- rollout -----------------------------------------------------------------
+
+func (s *Service) spec(app domain.App, imageURI string, keys []string) stacktemplate.Spec {
+	return stacktemplate.Spec{
+		Platform:       s.cfg.PlatformName,
+		Stage:          s.cfg.Stage,
+		AppName:        app.Name,
+		Hostname:       s.hostname(app),
+		ImageURI:       imageURI,
+		Port:           app.Port,
+		HealthPath:     app.HealthPath,
+		CPU:            app.CPU,
+		MemoryMB:       app.MemoryMB,
+		Replicas:       app.Replicas,
+		Region:         s.cfg.AWSRegion,
+		AccountID:      s.cfg.AWSAccountID,
+		VpcID:          s.cfg.VpcID,
+		SubnetIDs:      s.cfg.PrivateSubnetIDs,
+		ClusterName:    s.cfg.ECSCluster,
+		ListenerArn:    s.cfg.AlbListenerArn,
+		AlbSgID:        s.cfg.AlbSgID,
+		DbSgID:         s.cfg.DbSgID,
+		HasDatabase:    app.HasDatabase,
+		RulePriority:   app.RulePriority,
+		SSMParamPrefix: s.paramPrefix(app),
+		SecretKeys:     keys,
+	}
+}
+
+func (s *Service) startRollout(ctx context.Context, app domain.App, d domain.Deployment) error {
+	if d.ImageURI == "" {
+		return s.fail(ctx, d, "no image to deploy")
+	}
+	vars, err := s.store.ListEnvVars(ctx, app.ID)
+	if err != nil {
+		return err
+	}
+	keys := make([]string, 0, len(vars))
+	for _, v := range vars {
+		keys = append(keys, v.Key)
+	}
+	spec := s.spec(app, d.ImageURI, keys)
+	if err := stacktemplate.Validate(spec); err != nil {
+		return s.fail(ctx, d, err.Error())
+	}
+	tmpl, err := stacktemplate.Render(spec)
+	if err != nil {
+		return s.fail(ctx, d, "render template: "+err.Error())
+	}
+	changed, err := s.aws.Stacks.Deploy(ctx, s.stackName(app), tmpl, s.cfg.AppStackRoleArn, s.tags(app))
+	if err != nil {
+		return s.fail(ctx, d, "CloudFormation rejected the deployment: "+err.Error())
+	}
+	if !changed {
+		// Same template as what is live (env-only change or a no-op redeploy).
+		// ECS re-reads SSM only on new tasks, so force a fresh deployment.
+		s.log.Info("stack unchanged; forcing ECS redeploy", "app", app.Name, "deployment", d.Number)
+		return s.finishRollout(ctx, app, d, "Restarted with current configuration")
+	}
+	d.RolloutStatus = domain.PhaseRunning
+	d.StackEvent = "Rolling out"
+	return s.store.UpdateDeployment(ctx, d)
+}
+
+func (s *Service) pollRollout(ctx context.Context, app domain.App, d domain.Deployment) error {
+	st, err := s.aws.Stacks.Status(ctx, s.stackName(app))
+	if err != nil {
+		return err
+	}
+	switch st.State {
+	case awsx.StackInProgress:
+		if strings.HasPrefix(st.Raw, "DELETE_") {
+			// First creation failed and CloudFormation is removing the stack.
+			reason := st.Reason
+			if reason == "" {
+				reason = "the service never became healthy"
+			}
+			return s.fail(ctx, d, humanFailure(reason))
+		}
+		if event := humanStackStatus(st.Raw); st.Raw != "" && d.StackEvent != event {
+			d.StackEvent = event
+			return s.store.UpdateDeployment(ctx, d)
+		}
+		return nil
+	case awsx.StackComplete:
+		return s.finishRollout(ctx, app, d, "Live")
+	case awsx.StackMissing:
+		return s.fail(ctx, d, "the stack was deleted during rollout")
+	default:
+		reason := st.Reason
+		if reason == "" {
+			reason = st.Raw
+		}
+		return s.fail(ctx, d, humanFailure(reason))
+	}
+}
+
+func (s *Service) finishRollout(ctx context.Context, app domain.App, d domain.Deployment, event string) error {
+	now := time.Now()
+	d.RolloutStatus = domain.PhaseSucceeded
+	d.StackEvent = event
+	d.FinishedAt = &now
+	if err := s.store.UpdateDeployment(ctx, d); err != nil {
+		return err
+	}
+	if err := s.store.SupersedeOthers(ctx, app.ID, d.ID); err != nil {
+		return err
+	}
+	if app.Status == domain.AppStatusNew {
+		_ = s.store.SetAppStatus(ctx, app.ID, domain.AppStatusActive)
+	}
+	s.log.Info("deployment live", "app", app.Name, "deployment", d.Number, "url", s.AppURL(app))
+	return nil
+}
+
+// --- delete ------------------------------------------------------------------
+
+func (s *Service) finishDelete(ctx context.Context, app domain.App) error {
+	st, err := s.aws.Stacks.Status(ctx, s.stackName(app))
+	if err != nil {
+		return err
+	}
+	switch st.State {
+	case awsx.StackInProgress:
+		return nil
+	case awsx.StackFailed:
+		// DELETE_FAILED: retry; CloudFormation usually clears it.
+		s.log.Warn("stack delete failed, retrying", "app", app.Name, "reason", st.Reason)
+		return s.aws.Stacks.Delete(ctx, s.stackName(app))
+	case awsx.StackComplete:
+		return s.aws.Stacks.Delete(ctx, s.stackName(app))
+	}
+	// Stack is gone; remove everything the stack did not own.
+	if err := s.aws.Images.DeleteRepo(ctx, s.imageRepo(app)); err != nil {
+		return fmt.Errorf("delete image repo: %w", err)
+	}
+	if err := s.aws.SSM.DeleteByPrefix(ctx, s.paramPrefix(app)); err != nil {
+		return fmt.Errorf("delete parameters: %w", err)
+	}
+	if app.HasDatabase && s.db != nil {
+		if err := s.db.Drop(ctx, app.Name); err != nil {
+			return fmt.Errorf("drop database: %w", err)
+		}
+	}
+	if err := s.store.DeleteApp(ctx, app.ID); err != nil {
+		return err
+	}
+	s.log.Info("app deleted", "app", app.Name)
+	return s.store.Audit(ctx, domain.AuditEvent{ActorEmail: "platform", Action: "app.deleted", AppName: app.Name})
+}
+
+// --- wording -----------------------------------------------------------------
+
+func humanStackStatus(raw string) string {
+	switch raw {
+	case "CREATE_IN_PROGRESS":
+		return "Creating service"
+	case "UPDATE_IN_PROGRESS":
+		return "Updating service"
+	case "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS":
+		return "Cleaning up"
+	case "ROLLBACK_IN_PROGRESS", "UPDATE_ROLLBACK_IN_PROGRESS":
+		return "Rolling back"
+	}
+	return raw
+}
+
+func humanFailure(reason string) string {
+	switch {
+	case strings.Contains(reason, "circuit breaker"), strings.Contains(reason, "CircuitBreaker"):
+		return "The new version never became healthy (health checks failed), so it was rolled back. Check the app listens on $PORT and answers the health path."
+	case strings.Contains(reason, "Priority"):
+		return "Listener rule priority conflict: " + reason
+	}
+	return reason
+}

@@ -1,0 +1,200 @@
+# Control plane HTTP API
+
+Base path `/api/v1`. JSON in, JSON out. Errors are `{"error": "message"}`
+with an appropriate status. Authentication is a session cookie set by the
+Google SSO flow; every `/api/v1/*` route except `meta` requires it and returns
+`401` otherwise. Times are RFC 3339 UTC.
+
+Authorization: a `member` sees and manages only apps they own. An `admin`
+sees everything and can change roles. Routes marked **admin** need that role.
+
+## Auth
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/auth/login` | Redirect to Google. Optional `?next=/path`. |
+| GET | `/auth/callback` | OAuth return. Sets the cookie, redirects to `next` or `/`. |
+| POST | `/auth/logout` | Clears the cookie. `204`. |
+| GET | `/api/v1/me` | `User` or `401`. |
+
+```ts
+type User = { id: string; email: string; name: string; role: "member" | "admin" };
+```
+
+## Meta
+
+`GET /api/v1/meta` (no auth):
+
+```ts
+type Meta = {
+  platform: string;          // "runway"
+  stage: string;             // "sandbox"
+  baseDomain: string;        // "sandbox.fufild.com"
+  githubOrg: string;         // "fufild"
+  githubAppConfigured: boolean;   // app id + key present
+  githubInstallUrl: string;  // where to install the app on the org, "" if unknown
+};
+```
+
+## Repos
+
+`GET /api/v1/repos` lists repositories the GitHub App installation can see in
+the org, most recently pushed first.
+
+```ts
+type Repo = {
+  id: number;
+  fullName: string;          // "fufild/some-app"
+  name: string;
+  private: boolean;
+  defaultBranch: string;
+  pushedAt: string;
+  appName: string | null;    // set if this repo already backs an app
+  allowed: boolean;          // matches the admin allowlist; only allowed repos can be deployed
+};
+```
+
+`GET /api/v1/repos/{repoId}/plan?rootDir=` runs framework detection against
+the head of the default branch and returns the proposed build plan.
+
+```ts
+type Plan = {
+  framework: string;         // "vite" | "next" | "node" | "python" | "go" | "static" | "dockerfile" | ...
+  builder: "dockerfile" | "buildpacks" | "static";
+  buildCommand: string;
+  startCommand: string;
+  outputDir: string;
+  port: number;              // always 8080 for buildpack builds
+  notes: string[];           // human-readable reasons for the choices
+  headSha: string;
+  headMessage: string;
+};
+```
+
+## Apps
+
+```ts
+type App = {
+  id: string;
+  name: string;              // DNS label, immutable
+  url: string;               // https://{name}.{baseDomain}
+  ownerId: string;
+  ownerEmail: string;
+  repoId: number;
+  repoFullName: string;
+  defaultBranch: string;
+  rootDir: string;
+  framework: string;
+  builder: "dockerfile" | "buildpacks" | "static";
+  buildCommand: string;
+  startCommand: string;
+  outputDir: string;
+  port: number;
+  healthPath: string;        // default "/"
+  cpu: 256 | 512 | 1024;
+  memoryMb: number;          // 512..2048
+  replicas: 0 | 1 | 2;
+  hasDatabase: boolean;
+  status: "new" | "active" | "deleting";
+  createdAt: string;
+  updatedAt: string;
+  latestDeployment: Deployment | null;
+};
+
+type Deployment = {
+  id: string;
+  appId: string;
+  number: number;            // 1, 2, 3... per app
+  commitSha: string;
+  commitMessage: string;
+  trigger: "push" | "manual" | "rollback";
+  triggeredBy: string;       // email, or "github"
+  status: "queued" | "building" | "deploying" | "live" | "failed" | "superseded";
+  buildStatus: "pending" | "running" | "succeeded" | "failed" | "skipped";
+  rolloutStatus: "pending" | "running" | "succeeded" | "failed" | "skipped";
+  imageUri: string;          // "" until the build pushed
+  scanPassed: boolean | null;
+  stackEvent: string;        // last CloudFormation status reason, for display
+  startedAt: string;
+  finishedAt: string | null;
+};
+```
+
+| Method | Path | Body / Notes |
+|---|---|---|
+| GET | `/api/v1/apps` | `App[]`. Members get their own, admins get all. |
+| POST | `/api/v1/apps` | `CreateApp` below → `201 App`. Provisions ECR, SSM prefix, optional database, and enqueues the first deployment. |
+| GET | `/api/v1/apps/{name}` | `App` |
+| PATCH | `/api/v1/apps/{name}` | Any subset of `rootDir, builder, buildCommand, startCommand, outputDir, port, healthPath, cpu, memoryMb, replicas`. Returns `App`. Does not redeploy by itself. |
+| DELETE | `/api/v1/apps/{name}` | `202`. Deletes the stack, ECR repo, SSM prefix, and database. |
+| POST | `/api/v1/apps/{name}/deploy` | Deploy the current head of the default branch → `202 Deployment`. |
+| GET | `/api/v1/apps/{name}/deployments` | `Deployment[]`, newest first. |
+| GET | `/api/v1/apps/{name}/deployments/{number}` | `Deployment` |
+| POST | `/api/v1/apps/{name}/deployments/{number}/rollback` | Redeploys that deployment's image → `202 Deployment`. Only for deployments with `imageUri`. |
+| GET | `/api/v1/apps/{name}/deployments/{number}/logs` | `LogLines` from the build. |
+| GET | `/api/v1/apps/{name}/logs?limit=200&since=` | `LogLines` from the running containers. `since` is RFC 3339. |
+| GET | `/api/v1/apps/{name}/env` | `EnvVar[]` (keys only, never values). |
+| PUT | `/api/v1/apps/{name}/env` | `{ "vars": { "KEY": "value", ... } }` → `EnvVar[]`. Upserts. Values go straight to SSM. |
+| DELETE | `/api/v1/apps/{name}/env/{key}` | `204` |
+| POST | `/api/v1/apps/{name}/database` | Provisions a database + role, sets `DATABASE_URL` → `{ "provisioned": true }`. Idempotent. |
+| GET | `/api/v1/apps/{name}/audit` | `AuditEvent[]`, newest first. |
+
+```ts
+type CreateApp = {
+  name: string;              // ^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$
+  repoId: number;
+  rootDir?: string;
+  builder: "dockerfile" | "buildpacks" | "static";
+  buildCommand?: string;
+  startCommand?: string;
+  outputDir?: string;
+  port?: number;
+  healthPath?: string;
+  cpu?: 256 | 512 | 1024;
+  memoryMb?: number;
+  replicas?: 0 | 1 | 2;
+  wantDatabase?: boolean;
+};
+
+type EnvVar = { key: string; updatedBy: string; updatedAt: string };
+
+type LogLines = { lines: { ts: string; message: string }[]; nextSince: string | null };
+
+type AuditEvent = {
+  id: number; at: string; actorEmail: string; action: string; appName: string | null; detail: Record<string, unknown>;
+};
+```
+
+## Admin
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/admin/users` | **admin**. `User[]` with `createdAt`, `lastSeen`. |
+| PATCH | `/api/v1/admin/users/{id}` | **admin**. `{ "role": "member" \| "admin" }` |
+| GET | `/api/v1/admin/audit?limit=200` | **admin**. `AuditEvent[]` across all apps. |
+| GET | `/api/v1/admin/allowlist` | **admin**. `AllowRule[]`. |
+| POST | `/api/v1/admin/allowlist` | **admin**. `{ "pattern": "sandbox-*", "note": "..." }` → `AllowRule[]`. Upserts. |
+| DELETE | `/api/v1/admin/allowlist/{pattern}` | **admin**. `204`. |
+
+```ts
+// Shell-style glob matched case-insensitively against the repo name
+// ("sandbox-*"), or against "org/name" when the pattern contains a slash.
+type AllowRule = { pattern: string; note: string; addedBy: string; addedAt: string };
+```
+
+Creating an app or fetching a plan for a repository that no rule matches
+returns `403`.
+
+## Webhooks and setup (not for the UI)
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/webhooks/github` | GitHub App deliveries. HMAC verified. |
+| GET | `/setup/github` | **admin**. One-click GitHub App creation via manifest. |
+| GET | `/setup/github/callback` | GitHub returns here after creation. |
+| GET | `/healthz`, `/readyz` | Liveness and readiness. |
+
+## Static UI
+
+Anything not matched above is served from the built `web/` bundle with SPA
+fallback to `index.html`.

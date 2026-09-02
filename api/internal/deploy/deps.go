@@ -1,0 +1,49 @@
+package deploy
+
+import (
+	"context"
+	"io/fs"
+
+	"runway/api/internal/domain"
+	"runway/api/internal/ghapp"
+)
+
+// Store is the persistence the deploy service depends on. *store.Store
+// satisfies it; tests use an in-memory fake.
+type Store interface {
+	GetAppByID(ctx context.Context, id string) (domain.App, error)
+	GetAppByRepoID(ctx context.Context, repoID int64) (domain.App, error)
+	CreateApp(ctx context.Context, a *domain.App) error
+	UpdateAppSettings(ctx context.Context, a domain.App) error
+	UpdateAppRepo(ctx context.Context, id, fullName, defaultBranch string) error
+	SetAppStatus(ctx context.Context, id string, status domain.AppStatus) error
+	SetAppHasDatabase(ctx context.Context, id string, has bool) error
+	DeleteApp(ctx context.Context, id string) error
+	ListAppsByStatus(ctx context.Context, status domain.AppStatus) ([]domain.App, error)
+
+	CreateDeployment(ctx context.Context, d *domain.Deployment) error
+	HasInProgress(ctx context.Context, appID string) (bool, error)
+	LiveDeployment(ctx context.Context, appID string) (domain.Deployment, error)
+	ListInProgress(ctx context.Context) ([]domain.Deployment, error)
+	UpdateDeployment(ctx context.Context, d domain.Deployment) error
+	SupersedeOthers(ctx context.Context, appID, liveID string) error
+
+	ListEnvVars(ctx context.Context, appID string) ([]domain.EnvVar, error)
+	UpsertEnvVar(ctx context.Context, appID, key, updatedBy string) error
+	DeleteEnvVar(ctx context.Context, appID, key string) error
+
+	Audit(ctx context.Context, ev domain.AuditEvent) error
+
+	ListAllowlist(ctx context.Context) ([]domain.AllowRule, error)
+}
+
+// GitHub is the slice of the GitHub App client the deploy service uses.
+type GitHub interface {
+	Configured() bool
+	OrgInstallation(ctx context.Context) (int64, error)
+	ListRepos(ctx context.Context, installationID int64) ([]ghapp.Repo, error)
+	GetRepo(ctx context.Context, installationID, repoID int64) (ghapp.Repo, error)
+	BranchHead(ctx context.Context, installationID int64, fullName, branch string) (ghapp.Head, error)
+	SnapshotFS(ctx context.Context, installationID int64, fullName, ref, dir string) (fs.FS, error)
+	FreshInstallationToken(ctx context.Context, installationID int64) (string, error)
+}

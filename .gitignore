@@ -1,0 +1,26 @@
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# env / secrets — secrets live in SSM, never in the repo
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.netrc
+
+# Go
+api/bin/
+infra/cdk.out/
+infra/cdk.context.json
+**/cdk.out*/
+
+# Node
+node_modules/
+web/dist/
+
+# build artifacts
+*.log
+tmp/

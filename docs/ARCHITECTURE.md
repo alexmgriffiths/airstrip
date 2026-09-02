@@ -1,0 +1,207 @@
+# Runway architecture
+
+Runway is a self-hosted deploy platform for Fufild. It gives non-engineers the
+Railway / Vercel / Cloudflare Pages experience, "connect a GitHub repo, get a
+URL", while every workload runs in a dedicated sandbox AWS account that
+infosec owns. The point is not to block vibe-coding. The point is that the
+path of least resistance now lands inside the controls instead of around them.
+
+## Decisions already made
+
+| Topic | Decision |
+|---|---|
+| Name | `runway`. One constant (`infra/internal/config.PlatformName`) drives stack names, the SSM root, the cluster and the namespace. |
+| Account | A dedicated sandbox AWS account. No VPC peering to any Fufild environment. |
+| Stage | One stage, `sandbox`. Apps do not get uat/prod; the whole platform is the sandbox. |
+| Network | New VPC `10.50.0.0/16` (non-overlapping with fufild `10.30/16` and the earlier lisic sandbox `10.40/16`). |
+| Ingress | One shared internet-facing ALB. Wildcard ACM cert for `*.sandbox.fufild.com` requested by the `cert` stack (free, DNS-validated once in Cloudflare, auto-renewed), wildcard CNAME in Cloudflare. A new app needs zero DNS or cert work. |
+| Onboarding | GitHub App installed on the `fufild` org. Users pick a repo in the UI; pushes to the default branch deploy automatically. |
+| Builds | Cloud Native Buildpacks in CodeBuild: Heroku's builder for dynamic apps (it installs `node_modules` in place, which Next.js/Turbopack requires), Paketo for static sites (nginx via its web-servers buildpack). A repo `Dockerfile` is honored verbatim. Railpack and Nixpacks were rejected as Railway projects. |
+| Deploy unit | One CloudFormation stack per app, synthesized by the control plane from a fixed template. Delete is one call and drift is visible. |
+| Data | One shared Postgres. An app that asks for a database gets its own `DATABASE` and `ROLE`; the URL is written to SSM. No Redis; a sidecar container can be offered later. |
+| Secrets | Only SSM SecureString under `/runway/sandbox/apps/{app}/*`. The control plane never stores values, only key names and who changed them. Task roles can read only their own prefix. |
+| Auth | Google SSO restricted to the `fufild.com` domain. `member` manages their own apps, `admin` sees everything. |
+| Stack | Go control plane (`api/`), React + Vite UI (`web/`), Go CDK for core infra (`infra/`), CodeBuild spec (`builder/`). |
+| Out of scope for v1 | Per-branch preview URLs, custom domains, autoscaling, cron jobs, multiple stages. |
+
+## Components
+
+```
+                     ┌──────────────────────────────────────────────────────┐
+  GitHub ──webhook──▶│  control plane (api/)  Go, Fargate, only thing with  │
+  Google SSO ───────▶│  AWS creds. Serves web/ and the JSON API.            │
+  browser ──────────▶│                                                      │
+                     └───┬────────────────┬───────────────────┬─────────────┘
+                         │ StartBuild     │ Create/UpdateStack │ PutParameter
+                         ▼                ▼                    ▼
+                    CodeBuild        CloudFormation           SSM
+                    (builder/)       one stack per app     /runway/sandbox/apps/{app}/*
+                         │                │
+                         ▼                ▼
+                       ECR ───────▶ ECS Fargate task ◀── ALB host rule {app}.sandbox.fufild.com
+                    runway/{app}          │
+                                          ▼
+                                  shared Postgres (own DATABASE + ROLE per app)
+```
+
+### `infra/` — core stacks (CDK, Go)
+
+Cloned from `lisic-infra`, renamed, and trimmed. Deployed once by an admin,
+read-only to everything else. Publishes its outputs to SSM under
+`/runway/sandbox/...` (see `infra/internal/outputs/ssm.go` for the contract).
+
+| Stack | Contents |
+|---|---|
+| `runway-sandbox-network` | VPC 10.50.0.0/16, public / private / isolated subnets across 3 AZs, one NAT, gateway endpoint for S3, interface endpoints for ECR, Logs, Secrets Manager, SSM, KMS. |
+| `runway-sandbox-platform` | ECS cluster `runway-sandbox` with Container Insights, Cloud Map namespace `runway-sandbox.local`. |
+| `runway-sandbox-cert` | Wildcard ACM certificate, DNS-validated, retained on delete. |
+| `runway-sandbox-edge` | Internet-facing ALB, HTTP→HTTPS redirect, HTTPS listener with the wildcard cert, TLS 1.3 policy, 404 default, access logs to S3. |
+| `runway-sandbox-data` | Postgres 16 `t4g.micro` in isolated subnets, encrypted, 7-day backups, deletion protection. Its security group has no rules of its own; consumers add ingress. |
+| `runway-sandbox-bastion` | `t4g.micro` AL2023 reachable only through SSM Session Manager, plus an IAM group for developers who need a DB tunnel. |
+| `runway-sandbox-oidc` | GitHub OIDC provider and `GitHubActions-runway-sandbox` role, trusted only by this repository's `main` branch. Used by `.github/workflows/deploy.yml`. |
+| `runway-sandbox-build` | One CodeBuild project (privileged, medium) with `builder/buildspec.yml` inlined at synth time, a role that can push to `runway/*` in ECR and read build tokens under `/runway/sandbox/build/tokens/*`, a two-week log group, and the `runway/control-plane` ECR repo (here so the image can be pushed before the service exists). |
+| `runway-sandbox-control-plane` | Fargate service at `runway.sandbox.fufild.com` (listener rule priority 1), execution role that reads `/runway/sandbox/control-plane/*`, the enumerated task role below, and the `runway-sandbox-app-stack-role` CloudFormation service role that per-app stacks run under. |
+
+`infra/scripts/bootstrap-params.sh` creates the control plane's six SecureString parameters as placeholders and lets an admin set them.
+
+### `api/` — control plane (Go)
+
+Stdlib-only HTTP server. Packages:
+
+| Package | Role |
+|---|---|
+| `config` | Env-driven configuration. Secrets arrive from SSM via ECS; locally from the shell. Fails fast in AWS if anything required is missing. |
+| `httpserver` | Routes, middleware, `/healthz`, `/readyz`, `/webhooks/github`, `/api/v1/*`. |
+| `ghapp` | GitHub App client: RS256 app JWTs, installation tokens, repo listing, branch heads, a contents-API snapshot for detection, webhook verification, and the manifest flow for one-click app creation. |
+| `detect` | Framework detection producing a build plan (builder, build command, start command, output dir, buildpack env). Mirrors Cloudflare Pages' preset picker. |
+| `domain` | Core types: `User`, `App`, `Deployment`, `EnvVar`, resource ceilings. |
+| `store` | pgx persistence with embedded SQL migrations; one method per query. |
+| `auth` | Google OAuth 2.0 code flow, `hd` + email-suffix domain check, HMAC-signed session cookie, `RequireUser` / `RequireAdmin` middleware, `Sec-Fetch-Site` CSRF check. |
+| `awsx` | Thin interfaces over SSM, CodeBuild, CloudFormation, ECR, CloudWatch Logs and Secrets Manager, so `deploy` is testable with fakes. |
+| `stacktemplate` | Pure function from `Spec` to the per-app CloudFormation JSON. Deterministic, so an unchanged template means "restart only". |
+| `provision` | Per-app `DATABASE` + `ROLE` on the shared Postgres, URL returned for SSM. |
+| `deploy` | The state machine. `Service` methods are the commands (create, trigger, env, database, delete); `Run` is the worker that polls CodeBuild and CloudFormation every 10 s and advances each deployment one step. Resumable from the database after a restart. |
+
+The deploy worker is covered by `internal/deploy/worker_test.go` with in-memory fakes: happy path, scan failure, rollback, push filtering, env-change redeploy, and full deletion.
+
+### `web/` — UI (React + Vite + TypeScript)
+
+Single-page app served by the control plane from `STATIC_DIR` with SPA
+fallback. Screens: sign in, apps board, new-app wizard (pick repo → review
+detected plan → create), app detail with Deployments / Logs / Variables /
+Database / Settings tabs, and an admin page (users, audit). Talks only to
+`/api/v1` per `docs/API.md`. Hand-written CSS, light and dark, one dependency
+(react-router). Polls only while a deployment is in flight.
+
+### `builder/` — build execution (CodeBuild)
+
+`buildspec.yml` clones the exact commit with a one-hour installation token
+(read from SSM, never a plaintext env var), builds with `docker build` or
+`pack build`, runs Trivy with HIGH/CRITICAL as a hard failure, and pushes to
+ECR tagged with the commit sha. The control plane resolves the digest from
+ECR afterwards. `local-build.sh` reproduces the build phase on a laptop.
+
+## Flows
+
+### Create an app
+
+1. User signs in with Google; the email domain must match `fufild.com`.
+2. UI lists repos the GitHub App installation can see in the `fufild` org.
+3. User picks a repo and a name. Name becomes the DNS label and is immutable.
+4. Control plane fetches the tree at the default branch, runs `detect`, and
+   shows the plan. User can edit build command, start command, output dir,
+   port, root dir, and toggle "add a Postgres database".
+5. On create: ECR repo, SSM prefix, and (if requested) database and role are
+   provisioned. The first deployment is enqueued for the branch head.
+
+### Push to default branch
+
+1. GitHub delivers `push`; signature is verified against the webhook secret.
+2. Non-default-branch and delete events are acknowledged and ignored.
+3. A `Deployment` row is created and a CodeBuild build started with the app's
+   plan as environment overrides plus a fresh installation token.
+4. On build success (and Trivy pass) the control plane updates the app's
+   CloudFormation stack with the new image digest. ECS performs a rolling
+   deployment with a circuit breaker; failure rolls back automatically.
+5. The UI polls deployment status and streams CloudWatch logs.
+
+### Env vars
+
+Writes go straight to SSM as SecureString under the app prefix. The task
+definition references parameters by ARN (`secrets:` in ECS), so values never
+pass through the control plane's database or logs. Changing a value triggers a
+redeploy so the task picks it up.
+
+### Delete an app
+
+Stack delete removes service, task definition, target group, listener rule,
+log group, and task role. The control plane then deletes the ECR repo, the SSM
+prefix, and (if it was provisioned) the database and role. Every step is
+written to `audit_log`.
+
+## Per-app stack (template contract)
+
+One stack named `runway-app-{name}`, owned by the control plane, containing:
+
+- Security group: ingress only from the ALB security group on the app port; egress all (NAT).
+- Task role: `ssm:GetParameters` on `/runway/sandbox/apps/{name}/*` and `kms:Decrypt` on the SSM key. Nothing else.
+- Execution role: ECR pull, CloudWatch logs, and the same SSM read (for `secrets:` injection).
+- Task definition: Fargate, ARM64, `cpu`/`memory` from the app with server-side ceilings (max 1024 / 2048), non-root user expected from the image, read-only root filesystem where the builder allows, `PORT=8080`.
+- Service: desired count from the app (max 2), rolling deploy, circuit breaker with rollback, ECS Exec disabled by default.
+- Target group with `/` health check (path configurable) and a host-header listener rule on the shared HTTPS listener. Rule priorities are allocated from a counter held by the control plane.
+- Log group `/ecs/runway/{name}` with 14-day retention.
+
+## Control plane IAM
+
+The control plane task role is the widest role in the account, so it is
+enumerated rather than wildcarded:
+
+- `cloudformation:*` on stacks matching `runway-app-*`.
+- `ecr:CreateRepository`, `ecr:DeleteRepository`, `ecr:Describe*`, `ecr:List*` on `runway/*`.
+- `codebuild:StartBuild`, `codebuild:BatchGetBuilds`, `codebuild:StopBuild` on the build project.
+- `ssm:PutParameter`, `ssm:DeleteParameter`, `ssm:GetParametersByPath` on `/runway/sandbox/apps/*`; `ssm:GetParameter` on `/runway/sandbox/*`.
+- `logs:GetLogEvents`, `logs:FilterLogEvents` on `/ecs/runway/*`.
+- `iam:PassRole` restricted to roles created by `runway-app-*` stacks.
+- `ecs:DescribeServices`, `ecs:DescribeTasks`, `ecs:ListTasks`, `ecs:UpdateService` on the cluster.
+- Secrets Manager read of the RDS admin secret (for provisioning app databases).
+
+## Guardrails (non-negotiable)
+
+- Secrets exist only in SSM SecureString. No `.env` files, no values in the DB, no values in logs.
+- Every image is Trivy-scanned. HIGH/CRITICAL vulnerabilities (with a fix available) in the app's code, its dependencies or the OS packages, or any secret in the app's files, fail the deploy. Findings inside the builder's toolchain layers and the base image's SSH host keys are reported in the build log but do not block, since users cannot fix them.
+- Defaults 256 CPU / 512 MiB / 1 replica; ceilings 1024 / 2048 / 2.
+- Nothing in the account has a public IP except the ALB and NAT. RDS lives in isolated subnets.
+- Egress only via NAT. Ingress only via the ALB over HTTPS.
+- CloudWatch logs with fixed retention. ALB access logs to S3.
+- Every user action lands in `audit_log`.
+- The UI shows a persistent "sandbox, not for production data" banner.
+
+## Naming
+
+| Thing | Pattern |
+|---|---|
+| Core stacks | `runway-sandbox-{network,platform,edge,data,bastion,control-plane,build}` |
+| App stack | `runway-app-{name}` |
+| ECR repo | `runway/{name}` |
+| Log group | `/ecs/runway/{name}` |
+| SSM app prefix | `/runway/sandbox/apps/{name}/` |
+| SSM control-plane prefix | `/runway/sandbox/control-plane/` |
+| Hostname | `{name}.sandbox.fufild.com`; control plane at `runway.sandbox.fufild.com` |
+| App DB / role | `app_{name_with_underscores}` |
+
+## Deploying the platform itself
+
+`.github/workflows/deploy.yml` runs on push to `main`: it builds the root
+`Dockerfile` (UI + API in one distroless image) and pushes it to
+`runway/control-plane` first; then, if `infra/` or `builder/` changed, runs
+`cdk deploy --all` with that image tag, otherwise registers a new task
+definition and rolls the service directly. First-time order of operations is in `infra/README.md`.
+
+## Things needed from the account owner before first deploy
+
+- Sandbox AWS account ID and a local profile for it (`fufildSandbox` is the Makefile default).
+- CDK bootstrap in that account and region.
+- Two Cloudflare records, DNS-only: the ACM validation CNAME (the deploy pauses on it), then the wildcard CNAME `*.sandbox.fufild.com` to the ALB.
+- A GitHub App on the `fufild` org (a manifest for one-click creation is planned): app ID, private key, webhook secret.
+- A Google OAuth client for the Fufild domain: client ID and secret.
+- A GitHub OIDC role in the sandbox account for this repo's CI to deploy with, mirroring `GitHubActions-{stage}` in infra-core.

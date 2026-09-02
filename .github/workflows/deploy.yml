@@ -1,0 +1,124 @@
+# Deploys the Runway platform itself. Apps deployed *through* Runway never
+# touch this workflow.
+#
+# Order matters on a fresh account: the image is pushed first (the build
+# stack owns the repository), then CDK deploys with that image tag, and the
+# service is rolled only when CDK did not already do it.
+#
+# Requires, as repository variables:
+#   vars.SANDBOX_AWS_ACCOUNT_ID   the dedicated sandbox account
+# No long-lived secrets: auth is GitHub OIDC -> GitHubActions-runway-sandbox.
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      infra:
+        description: "Also deploy the core CDK stacks"
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-sandbox
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  STAGE: sandbox
+  ROLE_ARN: arn:aws:iam::${{ vars.SANDBOX_AWS_ACCOUNT_ID }}:role/GitHubActions-runway-sandbox
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      infra: ${{ steps.filter.outputs.infra }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "infra=${{ inputs.infra }}" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git diff --name-only HEAD~1 HEAD | grep -qE '^(infra/|builder/)'; then
+            echo "infra=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "infra=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  image:
+    runs-on: ubuntu-latest
+    environment: sandbox
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Build and push
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          IMAGE="$REGISTRY/runway/control-plane"
+          docker build --platform linux/amd64 -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:latest" .
+          docker push "$IMAGE:${{ github.sha }}"
+          docker push "$IMAGE:latest"
+
+  infra:
+    needs: [changes, image]
+    if: needs.changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    environment: sandbox
+    defaults:
+      run: { working-directory: infra }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: infra/go.mod
+          cache-dependency-path: infra/go.sum
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm install -g aws-cdk
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Deploy all stacks with the freshly pushed image
+        env:
+          IMAGE_TAG: ${{ github.sha }}
+        run: cdk deploy --all --require-approval never --no-notices -a "go run ./cmd/infra/main.go"
+
+  roll:
+    # Only when CDK did not run: point the service at the new image directly.
+    needs: [changes, image]
+    if: needs.changes.outputs.infra != 'true'
+    runs-on: ubuntu-latest
+    environment: sandbox
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Register task definition and roll
+        run: |
+          CLUSTER=$(aws ssm get-parameter --name /runway/sandbox/ecs/cluster/name --query Parameter.Value --output text)
+          SERVICE=$(aws ssm get-parameter --name /runway/sandbox/control-plane/ecs/service --query Parameter.Value --output text)
+          REPO=$(aws ssm get-parameter --name /runway/sandbox/control-plane/ecr/uri --query Parameter.Value --output text)
+          TD=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --query 'services[0].taskDefinition' --output text)
+          aws ecs describe-task-definition --task-definition "$TD" --query taskDefinition > td.json
+          jq --arg img "$REPO:${{ github.sha }}" \
+             '.containerDefinitions[0].image = $img
+              | del(.taskDefinitionArn,.revision,.status,.requiresAttributes,.compatibilities,.registeredAt,.registeredBy)' td.json > td-new.json
+          NEW=$(aws ecs register-task-definition --cli-input-json file://td-new.json --query 'taskDefinition.taskDefinitionArn' --output text)
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$NEW" >/dev/null
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
+          echo "deployed $NEW"

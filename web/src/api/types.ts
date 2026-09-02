@@ -1,0 +1,148 @@
+// Mirrors docs/API.md exactly. Keep the two in sync.
+
+export type Role = 'member' | 'admin'
+
+export type User = {
+  id: string
+  email: string
+  name: string
+  role: Role
+  createdAt?: string
+  lastSeen?: string
+}
+
+export type Meta = {
+  platform: string
+  stage: string
+  baseDomain: string
+  githubOrg: string
+  githubAppConfigured: boolean
+  githubInstallUrl: string
+}
+
+export type Repo = {
+  id: number
+  fullName: string
+  name: string
+  private: boolean
+  defaultBranch: string
+  pushedAt: string
+  appName: string | null
+  allowed: boolean
+}
+
+export type AllowRule = { pattern: string; note: string; addedBy: string; addedAt: string }
+
+export type Builder = 'dockerfile' | 'buildpacks' | 'static'
+
+export type Plan = {
+  framework: string
+  builder: Builder
+  buildCommand: string
+  startCommand: string
+  outputDir: string
+  port: number
+  notes: string[]
+  headSha: string
+  headMessage: string
+}
+
+export type Cpu = 256 | 512 | 1024
+export type Replicas = 0 | 1 | 2
+
+export type DeploymentStatus = 'queued' | 'building' | 'deploying' | 'live' | 'failed' | 'superseded'
+export type Phase = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
+export type Trigger = 'push' | 'manual' | 'rollback'
+
+export type Deployment = {
+  id: string
+  appId: string
+  number: number
+  commitSha: string
+  commitMessage: string
+  trigger: Trigger
+  triggeredBy: string
+  status: DeploymentStatus
+  buildStatus: Phase
+  rolloutStatus: Phase
+  imageUri: string
+  scanPassed: boolean | null
+  stackEvent: string
+  startedAt: string
+  finishedAt: string | null
+}
+
+export type AppStatus = 'new' | 'active' | 'deleting'
+
+export type App = {
+  id: string
+  name: string
+  url: string
+  ownerId: string
+  ownerEmail: string
+  repoId: number
+  repoFullName: string
+  defaultBranch: string
+  rootDir: string
+  framework: string
+  builder: Builder
+  buildCommand: string
+  startCommand: string
+  outputDir: string
+  port: number
+  healthPath: string
+  cpu: Cpu
+  memoryMb: number
+  replicas: Replicas
+  hasDatabase: boolean
+  status: AppStatus
+  createdAt: string
+  updatedAt: string
+  latestDeployment: Deployment | null
+}
+
+export type CreateApp = {
+  name: string
+  repoId: number
+  rootDir?: string
+  builder: Builder
+  buildCommand?: string
+  startCommand?: string
+  outputDir?: string
+  port?: number
+  healthPath?: string
+  cpu?: Cpu
+  memoryMb?: number
+  replicas?: Replicas
+  wantDatabase?: boolean
+}
+
+export type UpdateApp = Partial<
+  Pick<
+    App,
+    | 'rootDir'
+    | 'builder'
+    | 'buildCommand'
+    | 'startCommand'
+    | 'outputDir'
+    | 'port'
+    | 'healthPath'
+    | 'cpu'
+    | 'memoryMb'
+    | 'replicas'
+  >
+>
+
+export type EnvVar = { key: string; updatedBy: string; updatedAt: string }
+
+export type LogLine = { ts: string; message: string }
+export type LogLines = { lines: LogLine[]; nextSince: string | null }
+
+export type AuditEvent = {
+  id: number
+  at: string
+  actorEmail: string
+  action: string
+  appName: string | null
+  detail: Record<string, unknown>
+}

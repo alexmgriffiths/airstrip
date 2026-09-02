@@ -1,0 +1,85 @@
+# infra
+
+Core AWS stacks for the Runway platform, in CDK (Go). Deployed once per
+account by an admin or by the `deploy` workflow. Everything an app needs is
+published to SSM under `/runway/sandbox/...` (`internal/outputs/ssm.go` is the
+contract).
+
+Cloned from `lisic-infra`, renamed, and changed in these ways: single
+`sandbox` stage, VPC 10.50.0.0/16, the wildcard certificate has its own stack,
+no Redis, no per-tenant placeholders, plus three new stacks (`oidc`,
+`build`, `control-plane`).
+
+## Stacks, in deploy order
+
+| Stack | Contents |
+|---|---|
+| `runway-sandbox-network` | VPC, public / private / isolated subnets across 3 AZs, one NAT, S3 gateway endpoint, interface endpoints for ECR, Logs, Secrets Manager, SSM, KMS |
+| `runway-sandbox-platform` | ECS cluster `runway-sandbox`, Cloud Map namespace |
+| `runway-sandbox-cert` | Wildcard ACM certificate for `sandbox.fufild.com` + `*.sandbox.fufild.com`, DNS-validated, retained on delete. Free. |
+| `runway-sandbox-edge` | Internet-facing ALB, HTTP→HTTPS, HTTPS listener with the imported `*.sandbox.fufild.com` cert, 404 default, access logs |
+| `runway-sandbox-data` | Postgres 16 `t4g.micro`, isolated subnets, encrypted, 7-day backups, deletion protection. SG has no ingress of its own |
+| `runway-sandbox-bastion` | AL2023 `t4g.micro`, SSM Session Manager only, developer IAM group for DB tunnels |
+| `runway-sandbox-oidc` | GitHub OIDC provider and `GitHubActions-runway-sandbox` role for this repo's CI |
+| `runway-sandbox-build` | CodeBuild project running `builder/buildspec.yml`, its role (push to `runway/*` ECR, read build tokens), log group, and the `runway/control-plane` ECR repo |
+| `runway-sandbox-control-plane` | Fargate service at `runway.sandbox.fufild.com` (rule priority 1), enumerated task role, and the `runway-sandbox-app-stack-role` CloudFormation service role used for per-app stacks |
+
+`cdk deploy --all` orders them by their references.
+
+## First deploy
+
+```bash
+export AWS_PROFILE=fufildSandbox AWS_REGION=us-east-1
+export CDK_DEFAULT_ACCOUNT=<sandbox account id> CDK_DEFAULT_REGION=us-east-1
+
+make bootstrap                      # once per account/region
+./scripts/bootstrap-params.sh create   # placeholder SecureStrings the control plane reads
+make deploy                         # all stacks
+```
+
+The deploy pauses at the `cert` stack until the ACM validation CNAME exists
+in Cloudflare (DNS only / gray cloud). Fetch it with:
+
+```bash
+ARN=$(aws acm list-certificates --query "CertificateSummaryList[?DomainName=='sandbox.fufild.com'].CertificateArn" --output text)
+aws acm describe-certificate --certificate-arn "$ARN" --query 'Certificate.DomainValidationOptions[0].ResourceRecord'
+```
+
+One record validates both the apex and the wildcard, and ACM renews the
+certificate automatically while it stays in place. To import an existing
+certificate instead, export `CERT_ARN` before deploying.
+
+Then:
+
+1. Point a wildcard CNAME `*.sandbox.fufild.com` at the ALB DNS name from the
+   edge stack output. DNS only (gray cloud) in Cloudflare.
+2. Create a Google OAuth client (web application, redirect URI
+   `https://runway.sandbox.fufild.com/auth/callback`) and store its id and
+   secret with `./scripts/bootstrap-params.sh set GOOGLE_CLIENT_ID` and
+   `... set GOOGLE_CLIENT_SECRET`.
+3. Push the control plane image to the `runway/control-plane` repo (the
+   `deploy` workflow does this; by hand, `docker build --platform linux/amd64`
+   then push with the tag you pass as `IMAGE_TAG`) and deploy the
+   control-plane stack with that `IMAGE_TAG`.
+4. Sign in as the first user (they become admin), open
+   `https://runway.sandbox.fufild.com/setup/github`, and click through. The
+   GitHub App credentials land in SSM automatically. Restart the service once
+   more, then install the app on the `fufild` org from the link shown.
+
+## Environment variables the stacks read
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `STAGE` | `sandbox` | Stack and parameter prefix |
+| `BASE_DOMAIN` | `sandbox.fufild.com` | App hostnames |
+| `CERT_ARN` | none | Import an existing wildcard certificate instead of requesting one |
+| `IMAGE_TAG` | `latest` | Control plane image tag |
+| `GITHUB_ORG` / `GITHUB_REPO` | `fufild` / `runway` | OIDC trust for CI |
+| `ALLOWED_EMAIL_DOMAIN` | `fufild.com` | Google SSO restriction |
+| `BUILDSPEC_PATH` | `../builder/buildspec.yml` | Inlined into the CodeBuild project |
+
+## Cost floor
+
+Per account, always on: NAT (~$33/mo), 5 interface endpoints (~$36/mo),
+RDS `t4g.micro` (~$12/mo), bastion (~$6/mo), ALB (~$17/mo), the control
+plane task (~$18/mo). Apps add ~$9/mo each at 256 CPU / 512 MiB.

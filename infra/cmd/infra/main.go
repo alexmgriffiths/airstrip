@@ -1,0 +1,115 @@
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"github.com/aws/aws-cdk-go/awscdk/v2"
+	"github.com/aws/jsii-runtime-go"
+
+	"runway/infra/internal/config"
+	"runway/infra/internal/stacks"
+)
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func main() {
+	app := awscdk.NewApp(nil)
+
+	core := config.CoreConfig{
+		AppName:    config.PlatformName,
+		Stage:      config.StageFromEnv(),
+		Env:        config.CdkEnvFromEnv(),
+		BaseDomain: config.BaseDomainFromEnv(),
+		CertArn:    config.CertArnFromEnv(),
+	}
+
+	tags := &map[string]*string{
+		"platform": jsii.String(core.AppName),
+		"stage":    jsii.String(core.Stage),
+	}
+	stackProps := func() awscdk.StackProps {
+		return awscdk.StackProps{Env: core.Env, Tags: tags}
+	}
+
+	net := stacks.NewNetworkStack(app, core.StackName("network"), &stacks.NetworkStackProps{
+		StackProps: stackProps(),
+		Core:       core,
+	})
+
+	platform := stacks.NewPlatformStack(app, core.StackName("platform"), &stacks.PlatformStackProps{
+		StackProps: stackProps(),
+		Core:       core,
+		Vpc:        net.Vpc,
+	})
+
+	data := stacks.NewDataStack(app, core.StackName("data"), &stacks.DataStackProps{
+		StackProps: stackProps(),
+		Core:       core,
+		Vpc:        net.Vpc,
+	})
+
+	_ = stacks.NewBastionStack(app, core.StackName("bastion"), &stacks.BastionStackProps{
+		StackProps: stackProps(),
+		Core:       core,
+		Vpc:        net.Vpc,
+	})
+
+	_ = stacks.NewOidcStack(app, core.StackName("oidc"), &stacks.OidcStackProps{
+		StackProps:   stackProps(),
+		Core:         core,
+		GitHubOrg:    envOr("GITHUB_ORG", "fufild"),
+		GitHubRepo:   envOr("GITHUB_REPO", core.AppName),
+		GitHubBranch: "main",
+	})
+
+	build := stacks.NewBuildStack(app, core.StackName("build"), &stacks.BuildStackProps{
+		StackProps:    stackProps(),
+		Core:          core,
+		BuildspecPath: envOr("BUILDSPEC_PATH", "../builder/buildspec.yml"),
+	})
+
+	// The wildcard certificate is requested here and validated by a CNAME in
+	// Cloudflare; the first deploy pauses on this stack until that exists.
+	// CERT_ARN imports an already-issued certificate instead.
+	if core.CertArn == "" {
+		cert := stacks.NewCertStack(app, core.StackName("cert"), &stacks.CertStackProps{
+			StackProps: stackProps(),
+			Core:       core,
+		})
+		core.CertArn = cert.CertificateArn
+	} else {
+		fmt.Fprintln(os.Stderr, "CERT_ARN set: importing an existing certificate instead of requesting one")
+	}
+
+	edge := stacks.NewEdgeStack(app, core.StackName("edge"), &stacks.EdgeStackProps{
+		StackProps: stackProps(),
+		Core:       core,
+		Vpc:        net.Vpc,
+	})
+
+	_ = stacks.NewControlPlaneStack(app, core.StackName("control-plane"), &stacks.ControlPlaneStackProps{
+		StackProps:        stackProps(),
+		Core:              core,
+		Vpc:               net.Vpc,
+		Cluster:           platform.Cluster,
+		HttpsListener:     edge.HttpsListener,
+		AlbSecurityGrp:    edge.AlbSecurityGroup,
+		DbSecurityGroupId: *data.DbSecurityGroup.SecurityGroupId(),
+		DbSecretArn:       data.SecretArn,
+		DbHost:            data.Host,
+		DbPort:            data.Port,
+		BuildProject:      *build.Project.ProjectName(),
+		BuildLogGroup:     build.LogGroupName,
+		ImageTag:          envOr("IMAGE_TAG", "latest"),
+		GitHubOrg:         envOr("GITHUB_ORG", "fufild"),
+		AllowedEmailDom:   envOr("ALLOWED_EMAIL_DOMAIN", "fufild.com"),
+	})
+
+	app.Synth(nil)
+}

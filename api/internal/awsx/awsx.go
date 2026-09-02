@@ -1,0 +1,503 @@
+// Package awsx wraps the handful of AWS calls the control plane makes behind
+// small interfaces, so the deploy state machine can be tested with fakes and
+// so every call site reads as an intent rather than an SDK invocation.
+package awsx
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
+	cfntypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	"github.com/aws/aws-sdk-go-v2/service/codebuild"
+	cbtypes "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
+	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	"github.com/aws/aws-sdk-go-v2/service/ssm"
+	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
+)
+
+// Clients is the full set the control plane uses. Each field is an interface
+// so tests can swap in fakes.
+type Clients struct {
+	SSM     SSM
+	Build   Build
+	Stacks  Stacks
+	Images  Images
+	Logs    Logs
+	Secrets Secrets
+}
+
+// Load creates real clients from the default credential chain.
+func Load(ctx context.Context, region string) (*Clients, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
+	if err != nil {
+		return nil, fmt.Errorf("aws config: %w", err)
+	}
+	return &Clients{
+		SSM:     &ssmClient{c: ssm.NewFromConfig(cfg)},
+		Build:   &buildClient{c: codebuild.NewFromConfig(cfg)},
+		Stacks:  &stackClient{c: cloudformation.NewFromConfig(cfg)},
+		Images:  &imageClient{c: ecr.NewFromConfig(cfg)},
+		Logs:    &logClient{c: cloudwatchlogs.NewFromConfig(cfg)},
+		Secrets: &secretClient{c: secretsmanager.NewFromConfig(cfg)},
+	}, nil
+}
+
+// ErrNotFound is returned by lookups for missing resources.
+var ErrNotFound = errors.New("not found")
+
+// --- SSM ---------------------------------------------------------------------
+
+type SSM interface {
+	PutSecure(ctx context.Context, name, value string, tags map[string]string) error
+	Delete(ctx context.Context, name string) error
+	DeleteByPrefix(ctx context.Context, prefix string) error
+	ListNames(ctx context.Context, prefix string) ([]string, error)
+}
+
+type ssmClient struct{ c *ssm.Client }
+
+func (s *ssmClient) PutSecure(ctx context.Context, name, value string, tags map[string]string) error {
+	_, err := s.c.PutParameter(ctx, &ssm.PutParameterInput{
+		Name:      aws.String(name),
+		Value:     aws.String(value),
+		Type:      ssmtypes.ParameterTypeSecureString,
+		Overwrite: aws.Bool(true),
+	})
+	if err != nil {
+		return err
+	}
+	if len(tags) > 0 {
+		var t []ssmtypes.Tag
+		for k, v := range tags {
+			t = append(t, ssmtypes.Tag{Key: aws.String(k), Value: aws.String(v)})
+		}
+		_, _ = s.c.AddTagsToResource(ctx, &ssm.AddTagsToResourceInput{
+			ResourceType: ssmtypes.ResourceTypeForTaggingParameter,
+			ResourceId:   aws.String(name),
+			Tags:         t,
+		})
+	}
+	return nil
+}
+
+func (s *ssmClient) Delete(ctx context.Context, name string) error {
+	_, err := s.c.DeleteParameter(ctx, &ssm.DeleteParameterInput{Name: aws.String(name)})
+	var nf *ssmtypes.ParameterNotFound
+	if errors.As(err, &nf) {
+		return nil
+	}
+	return err
+}
+
+func (s *ssmClient) ListNames(ctx context.Context, prefix string) ([]string, error) {
+	prefix = strings.TrimSuffix(prefix, "/") + "/"
+	var names []string
+	var next *string
+	for {
+		out, err := s.c.GetParametersByPath(ctx, &ssm.GetParametersByPathInput{
+			Path:      aws.String(prefix),
+			Recursive: aws.Bool(true),
+			NextToken: next,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range out.Parameters {
+			names = append(names, aws.ToString(p.Name))
+		}
+		if out.NextToken == nil {
+			return names, nil
+		}
+		next = out.NextToken
+	}
+}
+
+func (s *ssmClient) DeleteByPrefix(ctx context.Context, prefix string) error {
+	names, err := s.ListNames(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	for i := 0; i < len(names); i += 10 {
+		end := min(i+10, len(names))
+		if _, err := s.c.DeleteParameters(ctx, &ssm.DeleteParametersInput{Names: names[i:end]}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// --- CodeBuild ---------------------------------------------------------------
+
+type BuildStatus string
+
+const (
+	BuildInProgress BuildStatus = "in_progress"
+	BuildSucceeded  BuildStatus = "succeeded"
+	BuildFailed     BuildStatus = "failed"
+)
+
+type BuildResult struct {
+	Status      BuildStatus
+	FailedPhase string // e.g. "BUILD", "POST_BUILD"
+	LogGroup    string
+	LogStream   string
+}
+
+type Build interface {
+	// Start runs the project with env overrides. tokenParam names an SSM
+	// SecureString whose value is exposed to the build as GITHUB_TOKEN.
+	Start(ctx context.Context, project string, env map[string]string, tokenParam string) (buildID string, err error)
+	Get(ctx context.Context, buildID string) (BuildResult, error)
+	Stop(ctx context.Context, buildID string) error
+}
+
+type buildClient struct{ c *codebuild.Client }
+
+func (b *buildClient) Start(ctx context.Context, project string, env map[string]string, tokenParam string) (string, error) {
+	var overrides []cbtypes.EnvironmentVariable
+	for k, v := range env {
+		overrides = append(overrides, cbtypes.EnvironmentVariable{
+			Name: aws.String(k), Value: aws.String(v), Type: cbtypes.EnvironmentVariableTypePlaintext,
+		})
+	}
+	overrides = append(overrides, cbtypes.EnvironmentVariable{
+		Name: aws.String("GITHUB_TOKEN"), Value: aws.String(tokenParam), Type: cbtypes.EnvironmentVariableTypeParameterStore,
+	})
+	out, err := b.c.StartBuild(ctx, &codebuild.StartBuildInput{
+		ProjectName:                  aws.String(project),
+		EnvironmentVariablesOverride: overrides,
+	})
+	if err != nil {
+		return "", err
+	}
+	return aws.ToString(out.Build.Id), nil
+}
+
+func (b *buildClient) Get(ctx context.Context, buildID string) (BuildResult, error) {
+	out, err := b.c.BatchGetBuilds(ctx, &codebuild.BatchGetBuildsInput{Ids: []string{buildID}})
+	if err != nil {
+		return BuildResult{}, err
+	}
+	if len(out.Builds) == 0 {
+		return BuildResult{}, ErrNotFound
+	}
+	bld := out.Builds[0]
+	res := BuildResult{Status: BuildInProgress}
+	if bld.Logs != nil {
+		res.LogGroup = aws.ToString(bld.Logs.GroupName)
+		res.LogStream = aws.ToString(bld.Logs.StreamName)
+	}
+	switch bld.BuildStatus {
+	case cbtypes.StatusTypeSucceeded:
+		res.Status = BuildSucceeded
+	case cbtypes.StatusTypeFailed, cbtypes.StatusTypeFault, cbtypes.StatusTypeStopped, cbtypes.StatusTypeTimedOut:
+		res.Status = BuildFailed
+		for _, ph := range bld.Phases {
+			if ph.PhaseStatus == cbtypes.StatusTypeFailed {
+				res.FailedPhase = string(ph.PhaseType)
+			}
+		}
+	}
+	return res, nil
+}
+
+func (b *buildClient) Stop(ctx context.Context, buildID string) error {
+	_, err := b.c.StopBuild(ctx, &codebuild.StopBuildInput{Id: aws.String(buildID)})
+	return err
+}
+
+// --- CloudFormation ----------------------------------------------------------
+
+type StackState string
+
+const (
+	StackMissing    StackState = "missing"
+	StackInProgress StackState = "in_progress"
+	StackComplete   StackState = "complete"
+	StackFailed     StackState = "failed"
+)
+
+type StackStatus struct {
+	State  StackState
+	Raw    string // e.g. UPDATE_ROLLBACK_COMPLETE
+	Reason string
+}
+
+type Stacks interface {
+	// Deploy creates or updates the stack. It returns changed=false when the
+	// template and parameters were already in effect.
+	Deploy(ctx context.Context, name, template, roleArn string, tags map[string]string) (changed bool, err error)
+	Status(ctx context.Context, name string) (StackStatus, error)
+	Delete(ctx context.Context, name string) error
+}
+
+type stackClient struct{ c *cloudformation.Client }
+
+func (s *stackClient) Deploy(ctx context.Context, name, template, roleArn string, tags map[string]string) (bool, error) {
+	var cfTags []cfntypes.Tag
+	for k, v := range tags {
+		cfTags = append(cfTags, cfntypes.Tag{Key: aws.String(k), Value: aws.String(v)})
+	}
+	st, err := s.Status(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	caps := []cfntypes.Capability{cfntypes.CapabilityCapabilityNamedIam}
+	if st.State == StackMissing {
+		_, err = s.c.CreateStack(ctx, &cloudformation.CreateStackInput{
+			StackName:    aws.String(name),
+			TemplateBody: aws.String(template),
+			RoleARN:      aws.String(roleArn),
+			Capabilities: caps,
+			Tags:         cfTags,
+			OnFailure:    cfntypes.OnFailureDelete,
+		})
+		return true, err
+	}
+	if st.State == StackInProgress {
+		return false, errors.New("stack operation already in progress")
+	}
+	if st.Raw == "ROLLBACK_COMPLETE" {
+		// A stack that failed on creation cannot be updated; clear it so the
+		// next attempt can create it fresh.
+		_, _ = s.c.DeleteStack(ctx, &cloudformation.DeleteStackInput{StackName: aws.String(name)})
+		return false, errors.New("a previous failed creation is being cleaned up; deploy again in a minute")
+	}
+	_, err = s.c.UpdateStack(ctx, &cloudformation.UpdateStackInput{
+		StackName:    aws.String(name),
+		TemplateBody: aws.String(template),
+		RoleARN:      aws.String(roleArn),
+		Capabilities: caps,
+		Tags:         cfTags,
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "No updates are to be performed") {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *stackClient) Status(ctx context.Context, name string) (StackStatus, error) {
+	out, err := s.c.DescribeStacks(ctx, &cloudformation.DescribeStacksInput{StackName: aws.String(name)})
+	if err != nil {
+		if strings.Contains(err.Error(), "does not exist") {
+			return StackStatus{State: StackMissing}, nil
+		}
+		return StackStatus{}, err
+	}
+	if len(out.Stacks) == 0 {
+		return StackStatus{State: StackMissing}, nil
+	}
+	st := out.Stacks[0]
+	raw := string(st.StackStatus)
+	res := StackStatus{Raw: raw, Reason: aws.ToString(st.StackStatusReason)}
+	switch {
+	case strings.HasSuffix(raw, "_IN_PROGRESS"):
+		res.State = StackInProgress
+		// A failed creation (OnFailure=DELETE) passes through
+		// DELETE_IN_PROGRESS; grab the reason while the events still exist.
+		if strings.HasPrefix(raw, "DELETE_") || strings.Contains(raw, "ROLLBACK_") {
+			res.Reason = s.failureReason(ctx, name)
+		}
+	case raw == "CREATE_COMPLETE", raw == "UPDATE_COMPLETE", raw == "IMPORT_COMPLETE":
+		res.State = StackComplete
+	case raw == "DELETE_COMPLETE":
+		res.State = StackMissing
+	default:
+		// ROLLBACK_COMPLETE, UPDATE_ROLLBACK_COMPLETE, *_FAILED
+		res.State = StackFailed
+		if res.Reason == "" {
+			res.Reason = s.failureReason(ctx, name)
+		}
+	}
+	return res, nil
+}
+
+// failureReason digs the first resource-level failure out of the events so
+// the UI can show "health checks failed" instead of "rollback complete".
+func (s *stackClient) failureReason(ctx context.Context, name string) string {
+	out, err := s.c.DescribeStackEvents(ctx, &cloudformation.DescribeStackEventsInput{StackName: aws.String(name)})
+	if err != nil {
+		return ""
+	}
+	var reason string
+	for _, ev := range out.StackEvents {
+		st := string(ev.ResourceStatus)
+		if strings.HasSuffix(st, "_FAILED") && ev.ResourceStatusReason != nil {
+			r := aws.ToString(ev.ResourceStatusReason)
+			if strings.Contains(r, "cancelled") {
+				continue
+			}
+			reason = aws.ToString(ev.LogicalResourceId) + ": " + r // oldest failure wins; events are newest-first
+		}
+	}
+	return reason
+}
+
+func (s *stackClient) Delete(ctx context.Context, name string) error {
+	_, err := s.c.DeleteStack(ctx, &cloudformation.DeleteStackInput{StackName: aws.String(name)})
+	return err
+}
+
+// --- ECR ---------------------------------------------------------------------
+
+type Images interface {
+	EnsureRepo(ctx context.Context, name string, tags map[string]string) (uri string, err error)
+	DeleteRepo(ctx context.Context, name string) error
+	// Digest returns "{repoUri}@sha256:..." for an image tag.
+	Digest(ctx context.Context, name, tag string) (string, error)
+}
+
+type imageClient struct{ c *ecr.Client }
+
+func (i *imageClient) EnsureRepo(ctx context.Context, name string, tags map[string]string) (string, error) {
+	desc, err := i.c.DescribeRepositories(ctx, &ecr.DescribeRepositoriesInput{RepositoryNames: []string{name}})
+	if err == nil && len(desc.Repositories) > 0 {
+		return aws.ToString(desc.Repositories[0].RepositoryUri), nil
+	}
+	var t []ecrtypes.Tag
+	for k, v := range tags {
+		t = append(t, ecrtypes.Tag{Key: aws.String(k), Value: aws.String(v)})
+	}
+	out, err := i.c.CreateRepository(ctx, &ecr.CreateRepositoryInput{
+		RepositoryName:             aws.String(name),
+		ImageScanningConfiguration: &ecrtypes.ImageScanningConfiguration{ScanOnPush: true},
+		ImageTagMutability:         ecrtypes.ImageTagMutabilityImmutable,
+		Tags:                       t,
+	})
+	if err != nil {
+		return "", err
+	}
+	// Keep the last 20 images; app repos should never grow unbounded.
+	_, _ = i.c.PutLifecyclePolicy(ctx, &ecr.PutLifecyclePolicyInput{
+		RepositoryName:      aws.String(name),
+		LifecyclePolicyText: aws.String(`{"rules":[{"rulePriority":1,"description":"keep last 20","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":20},"action":{"type":"expire"}}]}`),
+	})
+	return aws.ToString(out.Repository.RepositoryUri), nil
+}
+
+func (i *imageClient) DeleteRepo(ctx context.Context, name string) error {
+	_, err := i.c.DeleteRepository(ctx, &ecr.DeleteRepositoryInput{RepositoryName: aws.String(name), Force: true})
+	var nf *ecrtypes.RepositoryNotFoundException
+	if errors.As(err, &nf) {
+		return nil
+	}
+	return err
+}
+
+func (i *imageClient) Digest(ctx context.Context, name, tag string) (string, error) {
+	out, err := i.c.DescribeImages(ctx, &ecr.DescribeImagesInput{
+		RepositoryName: aws.String(name),
+		ImageIds:       []ecrtypes.ImageIdentifier{{ImageTag: aws.String(tag)}},
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(out.ImageDetails) == 0 {
+		return "", ErrNotFound
+	}
+	d := out.ImageDetails[0]
+	desc, err := i.c.DescribeRepositories(ctx, &ecr.DescribeRepositoriesInput{RepositoryNames: []string{name}})
+	if err != nil || len(desc.Repositories) == 0 {
+		return "", fmt.Errorf("describe repository: %w", err)
+	}
+	return aws.ToString(desc.Repositories[0].RepositoryUri) + "@" + aws.ToString(d.ImageDigest), nil
+}
+
+// --- CloudWatch Logs ---------------------------------------------------------
+
+type LogLine struct {
+	Time    time.Time
+	Message string
+}
+
+type Logs interface {
+	// Filter returns lines from a group (optionally one stream prefix) after
+	// `since`, oldest first, up to limit.
+	Filter(ctx context.Context, group, streamPrefix string, since time.Time, limit int) ([]LogLine, error)
+	// Stream returns lines from one exact stream, oldest first.
+	Stream(ctx context.Context, group, stream string, limit int) ([]LogLine, error)
+}
+
+type logClient struct{ c *cloudwatchlogs.Client }
+
+func (l *logClient) Filter(ctx context.Context, group, streamPrefix string, since time.Time, limit int) ([]LogLine, error) {
+	in := &cloudwatchlogs.FilterLogEventsInput{
+		LogGroupName: aws.String(group),
+		Limit:        aws.Int32(int32(limit)),
+	}
+	if streamPrefix != "" {
+		in.LogStreamNamePrefix = aws.String(streamPrefix)
+	}
+	if !since.IsZero() {
+		in.StartTime = aws.Int64(since.UnixMilli() + 1)
+	}
+	out, err := l.c.FilterLogEvents(ctx, in)
+	if err != nil {
+		if strings.Contains(err.Error(), "ResourceNotFoundException") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	lines := make([]LogLine, 0, len(out.Events))
+	for _, ev := range out.Events {
+		lines = append(lines, LogLine{Time: time.UnixMilli(aws.ToInt64(ev.Timestamp)), Message: strings.TrimRight(aws.ToString(ev.Message), "\n")})
+	}
+	return lines, nil
+}
+
+func (l *logClient) Stream(ctx context.Context, group, stream string, limit int) ([]LogLine, error) {
+	out, err := l.c.GetLogEvents(ctx, &cloudwatchlogs.GetLogEventsInput{
+		LogGroupName:  aws.String(group),
+		LogStreamName: aws.String(stream),
+		Limit:         aws.Int32(int32(limit)),
+		StartFromHead: aws.Bool(true),
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "ResourceNotFoundException") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	lines := make([]LogLine, 0, len(out.Events))
+	for _, ev := range out.Events {
+		lines = append(lines, LogLine{Time: time.UnixMilli(aws.ToInt64(ev.Timestamp)), Message: strings.TrimRight(aws.ToString(ev.Message), "\n")})
+	}
+	return lines, nil
+}
+
+// --- Secrets Manager ---------------------------------------------------------
+
+type Secrets interface {
+	GetJSON(ctx context.Context, arn string) (map[string]string, error)
+}
+
+type secretClient struct{ c *secretsmanager.Client }
+
+func (s *secretClient) GetJSON(ctx context.Context, arn string) (map[string]string, error) {
+	out, err := s.c.GetSecretValue(ctx, &secretsmanager.GetSecretValueInput{SecretId: aws.String(arn)})
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(aws.ToString(out.SecretString)), &m); err != nil {
+		return nil, err
+	}
+	res := map[string]string{}
+	for k, v := range m {
+		res[k] = fmt.Sprint(v)
+	}
+	return res, nil
+}

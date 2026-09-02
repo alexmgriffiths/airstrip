@@ -1,0 +1,155 @@
+package store
+
+import (
+	"context"
+	"fmt"
+
+	"runway/api/internal/domain"
+)
+
+const appCols = `a.id, a.name, a.owner_id, u.email, a.repo_id, a.repo_full_name, a.installation_id, a.default_branch,
+	a.framework, a.builder, a.build_command, a.start_command, a.output_dir, a.port, a.health_path, a.root_dir,
+	a.cpu, a.memory_mb, a.replicas, a.rule_priority, a.has_database, a.status, a.created_at, a.updated_at`
+
+const appFrom = ` FROM apps a JOIN users u ON u.id = a.owner_id `
+
+func scanApp(row interface{ Scan(...any) error }) (domain.App, error) {
+	var a domain.App
+	err := row.Scan(&a.ID, &a.Name, &a.OwnerID, &a.OwnerEmail, &a.RepoID, &a.RepoFullName, &a.InstallationID, &a.DefaultBranch,
+		&a.Framework, &a.Builder, &a.BuildCommand, &a.StartCommand, &a.OutputDir, &a.Port, &a.HealthPath, &a.RootDir,
+		&a.CPU, &a.MemoryMB, &a.Replicas, &a.RulePriority, &a.HasDatabase, &a.Status, &a.CreatedAt, &a.UpdatedAt)
+	return a, wrapNotFound(err)
+}
+
+// CreateApp inserts the app and allocates its listener rule priority in the
+// same transaction so two concurrent creations cannot collide.
+func (s *Store) CreateApp(ctx context.Context, a *domain.App) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := tx.QueryRow(ctx, `SELECT coalesce(max(rule_priority), $1 - 1) + 1 FROM apps`, domain.FirstRulePriority).Scan(&a.RulePriority); err != nil {
+		return err
+	}
+	if a.ID == "" {
+		a.ID = NewID()
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO apps (id, name, owner_id, repo_id, repo_full_name, installation_id, default_branch,
+			framework, builder, build_command, start_command, output_dir, port, health_path, root_dir,
+			cpu, memory_mb, replicas, rule_priority, has_database, status)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+		a.ID, a.Name, a.OwnerID, a.RepoID, a.RepoFullName, a.InstallationID, a.DefaultBranch,
+		a.Framework, a.Builder, a.BuildCommand, a.StartCommand, a.OutputDir, a.Port, a.HealthPath, a.RootDir,
+		a.CPU, a.MemoryMB, a.Replicas, a.RulePriority, a.HasDatabase, a.Status)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("%w: an app with that name or repository already exists", ErrConflict)
+		}
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	created, err := s.GetAppByID(ctx, a.ID)
+	if err != nil {
+		return err
+	}
+	*a = created
+	return nil
+}
+
+func (s *Store) GetAppByID(ctx context.Context, id string) (domain.App, error) {
+	return scanApp(s.pool.QueryRow(ctx, `SELECT `+appCols+appFrom+`WHERE a.id = $1`, id))
+}
+
+func (s *Store) GetAppByName(ctx context.Context, name string) (domain.App, error) {
+	return scanApp(s.pool.QueryRow(ctx, `SELECT `+appCols+appFrom+`WHERE a.name = $1`, name))
+}
+
+func (s *Store) GetAppByRepoID(ctx context.Context, repoID int64) (domain.App, error) {
+	return scanApp(s.pool.QueryRow(ctx, `SELECT `+appCols+appFrom+`WHERE a.repo_id = $1`, repoID))
+}
+
+// ListApps returns every app when ownerID is empty, otherwise only that
+// owner's apps. Newest first.
+func (s *Store) ListApps(ctx context.Context, ownerID string) ([]domain.App, error) {
+	q := `SELECT ` + appCols + appFrom
+	args := []any{}
+	if ownerID != "" {
+		q += `WHERE a.owner_id = $1 `
+		args = append(args, ownerID)
+	}
+	q += `ORDER BY a.created_at DESC`
+	rows, err := s.pool.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.App
+	for rows.Next() {
+		a, err := scanApp(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ListAppsByStatus is used by the worker to find apps mid-deletion.
+func (s *Store) ListAppsByStatus(ctx context.Context, status domain.AppStatus) ([]domain.App, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+appCols+appFrom+`WHERE a.status = $1 ORDER BY a.updated_at`, status)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.App
+	for rows.Next() {
+		a, err := scanApp(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// UpdateAppSettings persists the user-editable build and runtime fields.
+func (s *Store) UpdateAppSettings(ctx context.Context, a domain.App) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE apps SET framework=$2, builder=$3, build_command=$4, start_command=$5, output_dir=$6, port=$7,
+			health_path=$8, root_dir=$9, cpu=$10, memory_mb=$11, replicas=$12, updated_at=now()
+		WHERE id = $1`,
+		a.ID, a.Framework, a.Builder, a.BuildCommand, a.StartCommand, a.OutputDir, a.Port,
+		a.HealthPath, a.RootDir, a.CPU, a.MemoryMB, a.Replicas)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdateAppRepo(ctx context.Context, id, fullName, defaultBranch string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET repo_full_name=$2, default_branch=$3, updated_at=now() WHERE id=$1`, id, fullName, defaultBranch)
+	return err
+}
+
+func (s *Store) SetAppStatus(ctx context.Context, id string, status domain.AppStatus) error {
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET status=$2, updated_at=now() WHERE id=$1`, id, status)
+	return err
+}
+
+func (s *Store) SetAppHasDatabase(ctx context.Context, id string, has bool) error {
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET has_database=$2, updated_at=now() WHERE id=$1`, id, has)
+	return err
+}
+
+func (s *Store) DeleteApp(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM apps WHERE id=$1`, id)
+	return err
+}

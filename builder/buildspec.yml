@@ -1,0 +1,138 @@
+# CodeBuild spec for one Runway build.
+#
+# The control plane starts a build with these environment variable overrides:
+#   REPO_FULL_NAME     fufild/some-app
+#   COMMIT_SHA         full sha to build
+#   ROOT_DIR           subdirectory to build ("" = repo root)
+#   BUILDER            dockerfile | buildpacks | static
+#   BUILD_COMMAND      informational; buildpacks run scripts via BP_* env
+#   START_COMMAND      written to a Procfile if non-empty (buildpacks only)
+#   IMAGE_REPO         {account}.dkr.ecr.{region}.amazonaws.com/runway/{app}
+#   BP_*               any buildpack configuration from the detect plan
+#   GITHUB_TOKEN       short-lived installation token, passed as a
+#                      *secrets-manager / parameter-store* env, never plaintext
+#
+# Exit non-zero on any failure: the control plane reads the CodeBuild status.
+# The Trivy gate is not optional; a HIGH/CRITICAL finding fails the build.
+
+version: 0.2
+
+env:
+  shell: bash
+  variables:
+    PACK_VERSION: "0.40.9"
+    TRIVY_VERSION: "0.74.0"
+    # Dynamic apps (Node, Python, Go, ...) build with Heroku's builder: it
+    # installs node_modules in place, which Next.js/Turbopack requires, and
+    # runs the package.json "build" script automatically. Static sites use
+    # Paketo for its nginx web-servers buildpack.
+    HEROKU_BUILDER: "heroku/builder:24"
+    PAKETO_BUILDER: "paketobuildpacks/builder-jammy-base:latest"
+    IMAGE_PORT: "8080"
+
+phases:
+  install:
+    commands:
+      - |
+        set -euo pipefail
+        echo "installing pack ${PACK_VERSION} and trivy ${TRIVY_VERSION}"
+        curl -fsSL "https://github.com/buildpacks/pack/releases/download/v${PACK_VERSION}/pack-v${PACK_VERSION}-linux.tgz" | tar -C /usr/local/bin -xz pack
+        curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | tar -C /usr/local/bin -xz trivy
+        pack version && trivy --version
+
+  pre_build:
+    commands:
+      - |
+        set -euo pipefail
+        : "${REPO_FULL_NAME:?}" "${COMMIT_SHA:?}" "${BUILDER:?}" "${IMAGE_REPO:?}" "${GITHUB_TOKEN:?}"
+        aws ecr get-login-password | docker login --username AWS --password-stdin "${IMAGE_REPO%%/*}"
+
+        # Shallow clone at the exact commit. The token is scoped to this
+        # installation and expires in an hour; it never touches the image.
+        git init -q src
+        cd src
+        git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${REPO_FULL_NAME}.git"
+        git fetch -q --depth 1 origin "${COMMIT_SHA}"
+        git checkout -q FETCH_HEAD
+        git remote remove origin
+        cd ..
+
+        export CONTEXT="src/${ROOT_DIR:-}"
+        export IMAGE_TAG="${IMAGE_REPO}:${COMMIT_SHA}"
+        echo "context=${CONTEXT} image=${IMAGE_TAG} builder=${BUILDER}"
+
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        export CONTEXT="src/${ROOT_DIR:-}"
+        export IMAGE_TAG="${IMAGE_REPO}:${COMMIT_SHA}"
+
+        case "${BUILDER}" in
+          dockerfile)
+            docker build --pull -t "${IMAGE_TAG}" "${CONTEXT}"
+            ;;
+          buildpacks|static)
+            # Procfile is the portable way to hand a start command to CNB.
+            if [[ -n "${START_COMMAND:-}" && ! -f "${CONTEXT}/Procfile" ]]; then
+              printf 'web: %s\n' "${START_COMMAND}" > "${CONTEXT}/Procfile"
+            fi
+            BUILDER_IMAGE="${HEROKU_BUILDER}"
+            PACK_ENV_ARGS=()
+            if [[ "${BUILDER}" == static ]]; then
+              BUILDER_IMAGE="${PAKETO_BUILDER}"
+              # Forward every BP_* variable the control plane set.
+              while IFS='=' read -r k v; do
+                [[ "$k" == BP_* ]] && PACK_ENV_ARGS+=(--env "$k=$v")
+              done < <(env)
+            fi
+            pack build "${IMAGE_TAG}" \
+              --path "${CONTEXT}" \
+              --builder "${BUILDER_IMAGE}" \
+              --trust-builder \
+              --pull-policy if-not-present \
+              --env "PORT=${IMAGE_PORT}" \
+              "${PACK_ENV_ARGS[@]}"
+            ;;
+          *)
+            echo "unknown BUILDER=${BUILDER}" >&2; exit 2
+            ;;
+        esac
+
+  post_build:
+    commands:
+      - |
+        set -euo pipefail
+        # CodeBuild runs post_build even after a failed build phase.
+        if [[ "${CODEBUILD_BUILD_SUCCEEDING:-1}" != "1" ]]; then
+          echo "build phase failed; skipping scan and push"; exit 1
+        fi
+        export IMAGE_TAG="${IMAGE_REPO}:${COMMIT_SHA}"
+
+        # Two scans. The first is a full report of everything HIGH/CRITICAL
+        # with a fix available, including the builder's own toolchain layers
+        # and the base image; it never fails the build. The second is the
+        # gate: the same severities, but scoped to what the app owns (its
+        # source and dependencies under /workspace) plus the OS packages.
+        # Toolchain layers (/layers/*) and the base image's SSH host keys
+        # are the platform's responsibility, not the user's, so they are
+        # reported rather than blocked.
+        echo "== trivy: full report (informational) =="
+        trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
+          --scanners vuln,secret --format table "${IMAGE_TAG}" || true
+
+        echo "== trivy: gate (HIGH/CRITICAL in app code, app dependencies, or OS packages fail the build) =="
+        trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+          --scanners vuln,secret --format table \
+          --skip-dirs /layers --skip-dirs layers \
+          --skip-files '/etc/ssh/ssh_host_*_key' \
+          "${IMAGE_TAG}"
+
+        docker push "${IMAGE_TAG}"
+        DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_TAG}")"
+        echo "pushed ${DIGEST}"
+        printf '{"imageUri":"%s","commit":"%s"}\n' "${DIGEST}" "${COMMIT_SHA}" > build-result.json
+
+artifacts:
+  files:
+    - build-result.json

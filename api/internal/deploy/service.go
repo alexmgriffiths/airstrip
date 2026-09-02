@@ -1,0 +1,610 @@
+// Package deploy is the control plane's brain: it turns "create app",
+// "push happened", "set env var" and "delete app" into AWS side effects, and
+// runs the background worker that drives deployments through build and
+// rollout.
+package deploy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+
+	"runway/api/internal/awsx"
+	"runway/api/internal/config"
+	"runway/api/internal/detect"
+	"runway/api/internal/domain"
+	"runway/api/internal/ghapp"
+	"runway/api/internal/provision"
+	"runway/api/internal/stacktemplate"
+	"runway/api/internal/store"
+)
+
+var (
+	ErrAWSUnavailable = errors.New("deployments are not available: AWS is not configured on this control plane")
+	ErrGitHubMissing  = errors.New("the GitHub App is not configured yet; an admin needs to finish setup")
+	ErrBusy           = errors.New("a deployment is already in progress for this app")
+	ErrNoImage        = errors.New("that deployment never produced an image")
+	ErrRepoNotAllowed = errors.New("this repository is not on the allowlist; an admin can add it under Admin → Deployable repositories")
+)
+
+// Provisioner is what deploy needs from the database provisioner.
+type Provisioner interface {
+	Create(ctx context.Context, app string) (url string, err error)
+	Drop(ctx context.Context, app string) error
+}
+
+type Service struct {
+	cfg   config.Config
+	store Store
+	gh    GitHub
+	aws   *awsx.Clients // nil when AWS is not configured (local dev)
+	db    Provisioner   // nil when no admin DB connection is available
+	log   *slog.Logger
+}
+
+func New(cfg config.Config, st Store, gh GitHub, aws *awsx.Clients, db Provisioner, log *slog.Logger) *Service {
+	return &Service{cfg: cfg, store: st, gh: gh, aws: aws, db: db, log: log}
+}
+
+func (s *Service) AppURL(app domain.App) string {
+	return "https://" + app.Name + "." + s.cfg.BaseDomain
+}
+
+func (s *Service) hostname(app domain.App) string  { return app.Name + "." + s.cfg.BaseDomain }
+func (s *Service) imageRepo(app domain.App) string { return s.cfg.PlatformName + "/" + app.Name }
+func (s *Service) paramPrefix(app domain.App) string {
+	return s.cfg.SSMAppsRoot + "/" + app.Name
+}
+func (s *Service) tokenParam(d domain.Deployment) string { return s.cfg.SSMBuildTokens + "/" + d.ID }
+func (s *Service) stackName(app domain.App) string {
+	return stacktemplate.StackName(s.cfg.PlatformName, app.Name)
+}
+func (s *Service) tags(app domain.App) map[string]string {
+	return map[string]string{"platform": s.cfg.PlatformName, "stage": s.cfg.Stage, "app": app.Name, "owner": app.OwnerEmail}
+}
+
+func (s *Service) audit(ctx context.Context, actor domain.User, action string, app *domain.App, detail map[string]any) {
+	ev := domain.AuditEvent{ActorID: actor.ID, ActorEmail: actor.Email, Action: action, Detail: detail}
+	if actor.ID == "" {
+		ev.ActorEmail = "github"
+	}
+	if app != nil {
+		ev.AppID, ev.AppName = app.ID, app.Name
+	}
+	if err := s.store.Audit(ctx, ev); err != nil {
+		s.log.Error("audit write failed", "err", err, "action", action)
+	}
+}
+
+// --- repos & detection -------------------------------------------------------
+
+// RepoListing is a repository plus whether the allowlist permits it.
+type RepoListing struct {
+	ghapp.Repo
+	Allowed bool
+}
+
+func (s *Service) Repos(ctx context.Context) ([]RepoListing, error) {
+	if !s.gh.Configured() {
+		return nil, ErrGitHubMissing
+	}
+	inst, err := s.gh.OrgInstallation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	repos, err := s.gh.ListRepos(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := s.store.ListAllowlist(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RepoListing, 0, len(repos))
+	for _, r := range repos {
+		out = append(out, RepoListing{Repo: r, Allowed: domain.RepoAllowed(r.FullName, rules)})
+	}
+	return out, nil
+}
+
+// repoAllowed is the single gate every deploy path goes through.
+func (s *Service) repoAllowed(ctx context.Context, fullName string) error {
+	rules, err := s.store.ListAllowlist(ctx)
+	if err != nil {
+		return err
+	}
+	if !domain.RepoAllowed(fullName, rules) {
+		return ErrRepoNotAllowed
+	}
+	return nil
+}
+
+// Plan runs detection against a repo's default branch head.
+func (s *Service) Plan(ctx context.Context, repoID int64, rootDir string) (detect.Plan, ghapp.Head, ghapp.Repo, error) {
+	if !s.gh.Configured() {
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, ErrGitHubMissing
+	}
+	inst, err := s.gh.OrgInstallation(ctx)
+	if err != nil {
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, err
+	}
+	repo, err := s.gh.GetRepo(ctx, inst, repoID)
+	if err != nil {
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, err
+	}
+	if err := s.repoAllowed(ctx, repo.FullName); err != nil {
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, err
+	}
+	head, err := s.gh.BranchHead(ctx, inst, repo.FullName, repo.DefaultBranch)
+	if err != nil {
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, err
+	}
+	fsys, err := s.gh.SnapshotFS(ctx, inst, repo.FullName, head.SHA, rootDir)
+	if err != nil {
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, err
+	}
+	return detect.Detect(fsys), head, repo, nil
+}
+
+// --- apps --------------------------------------------------------------------
+
+type CreateAppInput struct {
+	Name         string
+	RepoID       int64
+	RootDir      string
+	Builder      domain.Builder
+	Framework    string
+	BuildCommand string
+	StartCommand string
+	OutputDir    string
+	Port         int
+	HealthPath   string
+	CPU          int
+	MemoryMB     int
+	Replicas     int
+	WantDatabase bool
+}
+
+func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateAppInput) (domain.App, error) {
+	if !s.gh.Configured() {
+		return domain.App{}, ErrGitHubMissing
+	}
+	if err := domain.ValidAppName(in.Name); err != nil {
+		return domain.App{}, err
+	}
+	inst, err := s.gh.OrgInstallation(ctx)
+	if err != nil {
+		return domain.App{}, err
+	}
+	repo, err := s.gh.GetRepo(ctx, inst, in.RepoID)
+	if err != nil {
+		return domain.App{}, fmt.Errorf("repository not accessible: %w", err)
+	}
+	if !strings.EqualFold(strings.SplitN(repo.FullName, "/", 2)[0], s.cfg.GitHubOrg) {
+		return domain.App{}, fmt.Errorf("only repositories in the %s organization can be deployed", s.cfg.GitHubOrg)
+	}
+	if err := s.repoAllowed(ctx, repo.FullName); err != nil {
+		return domain.App{}, err
+	}
+
+	app := domain.App{
+		Name:           in.Name,
+		OwnerID:        actor.ID,
+		RepoID:         repo.ID,
+		RepoFullName:   repo.FullName,
+		InstallationID: inst,
+		DefaultBranch:  repo.DefaultBranch,
+		Framework:      in.Framework,
+		Builder:        in.Builder,
+		BuildCommand:   in.BuildCommand,
+		StartCommand:   in.StartCommand,
+		OutputDir:      in.OutputDir,
+		Port:           in.Port,
+		HealthPath:     in.HealthPath,
+		RootDir:        strings.Trim(in.RootDir, "/"),
+		CPU:            in.CPU,
+		MemoryMB:       in.MemoryMB,
+		Replicas:       in.Replicas,
+		Status:         domain.AppStatusNew,
+	}
+	applyDefaults(&app)
+	if err := validateApp(app); err != nil {
+		return domain.App{}, err
+	}
+	if err := s.store.CreateApp(ctx, &app); err != nil {
+		return domain.App{}, err
+	}
+	s.audit(ctx, actor, "app.create", &app, map[string]any{"repo": app.RepoFullName, "builder": app.Builder})
+
+	if s.aws != nil {
+		if _, err := s.aws.Images.EnsureRepo(ctx, s.imageRepo(app), s.tags(app)); err != nil {
+			s.log.Error("ensure ecr repo", "app", app.Name, "err", err)
+			return app, fmt.Errorf("app created but its image repository could not be created: %w", err)
+		}
+	}
+	if in.WantDatabase {
+		if _, err := s.ProvisionDatabase(ctx, actor, app); err != nil {
+			s.log.Error("provision database", "app", app.Name, "err", err)
+			return app, fmt.Errorf("app created but its database could not be provisioned: %w", err)
+		}
+		app.HasDatabase = true
+	}
+
+	// First deployment from the branch head.
+	head, err := s.gh.BranchHead(ctx, inst, repo.FullName, repo.DefaultBranch)
+	if err == nil {
+		if _, err := s.Trigger(ctx, app, domain.TriggerManual, actor.Email, head.SHA, head.Message, ""); err != nil {
+			s.log.Warn("first deployment not started", "app", app.Name, "err", err)
+		}
+	}
+	return s.store.GetAppByID(ctx, app.ID)
+}
+
+func applyDefaults(app *domain.App) {
+	if app.Port == 0 {
+		app.Port = domain.DefaultPort
+	}
+	if app.HealthPath == "" {
+		app.HealthPath = "/"
+	}
+	if app.CPU == 0 {
+		app.CPU = domain.DefaultCPU
+	}
+	if app.MemoryMB == 0 {
+		app.MemoryMB = domain.DefaultMemoryMB
+	}
+	if app.Replicas == 0 && app.Status == domain.AppStatusNew {
+		app.Replicas = domain.DefaultReplicas
+	}
+	if app.Framework == "" {
+		app.Framework = "unknown"
+	}
+	if app.Builder != domain.BuilderDockerfile {
+		// Buildpack images always listen on 8080; the port field is only
+		// meaningful for Dockerfiles.
+		app.Port = domain.DefaultPort
+	}
+}
+
+func validateApp(app domain.App) error {
+	if !app.Builder.Valid() {
+		return errors.New("builder must be dockerfile, buildpacks or static")
+	}
+	if err := domain.ValidPort(app.Port); err != nil {
+		return err
+	}
+	if err := domain.ValidateSizing(app.CPU, app.MemoryMB, app.Replicas); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(app.HealthPath, "/") {
+		return errors.New("health path must start with /")
+	}
+	if strings.Contains(app.RootDir, "..") {
+		return errors.New("root dir may not contain ..")
+	}
+	return nil
+}
+
+type UpdateAppInput struct {
+	RootDir      *string
+	Builder      *domain.Builder
+	BuildCommand *string
+	StartCommand *string
+	OutputDir    *string
+	Port         *int
+	HealthPath   *string
+	CPU          *int
+	MemoryMB     *int
+	Replicas     *int
+}
+
+func (s *Service) UpdateApp(ctx context.Context, actor domain.User, app domain.App, in UpdateAppInput) (domain.App, error) {
+	set := func(dst *string, v *string) {
+		if v != nil {
+			*dst = strings.TrimSpace(*v)
+		}
+	}
+	set(&app.RootDir, in.RootDir)
+	set(&app.BuildCommand, in.BuildCommand)
+	set(&app.StartCommand, in.StartCommand)
+	set(&app.OutputDir, in.OutputDir)
+	set(&app.HealthPath, in.HealthPath)
+	if in.Builder != nil {
+		app.Builder = *in.Builder
+	}
+	if in.Port != nil {
+		app.Port = *in.Port
+	}
+	if in.CPU != nil {
+		app.CPU = *in.CPU
+	}
+	if in.MemoryMB != nil {
+		app.MemoryMB = *in.MemoryMB
+	}
+	if in.Replicas != nil {
+		app.Replicas = *in.Replicas
+	}
+	app.RootDir = strings.Trim(app.RootDir, "/")
+	applyDefaults(&app)
+	if err := validateApp(app); err != nil {
+		return domain.App{}, err
+	}
+	if err := s.store.UpdateAppSettings(ctx, app); err != nil {
+		return domain.App{}, err
+	}
+	s.audit(ctx, actor, "app.update", &app, map[string]any{"builder": app.Builder, "cpu": app.CPU, "memoryMb": app.MemoryMB, "replicas": app.Replicas, "port": app.Port})
+	return s.store.GetAppByID(ctx, app.ID)
+}
+
+// DeleteApp marks the app for deletion; the worker tears everything down.
+func (s *Service) DeleteApp(ctx context.Context, actor domain.User, app domain.App) error {
+	if app.Status == domain.AppStatusDeleting {
+		return nil
+	}
+	if err := s.store.SetAppStatus(ctx, app.ID, domain.AppStatusDeleting); err != nil {
+		return err
+	}
+	s.audit(ctx, actor, "app.delete", &app, nil)
+	if s.aws == nil {
+		// Nothing in AWS to tear down.
+		return s.store.DeleteApp(ctx, app.ID)
+	}
+	return s.aws.Stacks.Delete(ctx, s.stackName(app))
+}
+
+// --- env vars ----------------------------------------------------------------
+
+func (s *Service) SetEnv(ctx context.Context, actor domain.User, app domain.App, vars map[string]string) error {
+	if s.aws == nil {
+		return ErrAWSUnavailable
+	}
+	for k := range vars {
+		if err := domain.ValidEnvKey(k); err != nil {
+			return err
+		}
+	}
+	for k, v := range vars {
+		if err := s.aws.SSM.PutSecure(ctx, s.paramPrefix(app)+"/"+k, v, s.tags(app)); err != nil {
+			return fmt.Errorf("store %s: %w", k, err)
+		}
+		if err := s.store.UpsertEnvVar(ctx, app.ID, k, actor.Email); err != nil {
+			return err
+		}
+	}
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	s.audit(ctx, actor, "env.set", &app, map[string]any{"keys": keys})
+	return s.redeployIfLive(ctx, app, actor.Email)
+}
+
+func (s *Service) DeleteEnv(ctx context.Context, actor domain.User, app domain.App, key string) error {
+	if s.aws == nil {
+		return ErrAWSUnavailable
+	}
+	if err := domain.ValidEnvKey(key); err != nil {
+		return err
+	}
+	if err := s.store.DeleteEnvVar(ctx, app.ID, key); err != nil {
+		return err
+	}
+	if err := s.aws.SSM.Delete(ctx, s.paramPrefix(app)+"/"+key); err != nil {
+		return err
+	}
+	s.audit(ctx, actor, "env.delete", &app, map[string]any{"key": key})
+	return s.redeployIfLive(ctx, app, actor.Email)
+}
+
+// redeployIfLive restarts the running tasks with the same image so they pick
+// up changed secrets. The stack template is unchanged, so the worker forces
+// a new ECS deployment instead of a CloudFormation update.
+func (s *Service) redeployIfLive(ctx context.Context, app domain.App, by string) error {
+	live, err := s.store.LiveDeployment(ctx, app.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	busy, err := s.store.HasInProgress(ctx, app.ID)
+	if err != nil || busy {
+		return err // a running deployment will pick the new values up anyway
+	}
+	_, err = s.Trigger(ctx, app, domain.TriggerManual, by, live.CommitSHA, "Apply environment change", live.ImageURI)
+	return err
+}
+
+// --- database ----------------------------------------------------------------
+
+func (s *Service) ProvisionDatabase(ctx context.Context, actor domain.User, app domain.App) (domain.App, error) {
+	if s.aws == nil || s.db == nil {
+		return domain.App{}, ErrAWSUnavailable
+	}
+	url, err := s.db.Create(ctx, app.Name)
+	if err != nil {
+		return domain.App{}, err
+	}
+	if err := s.aws.SSM.PutSecure(ctx, s.paramPrefix(app)+"/DATABASE_URL", url, s.tags(app)); err != nil {
+		return domain.App{}, err
+	}
+	if err := s.store.UpsertEnvVar(ctx, app.ID, "DATABASE_URL", "platform"); err != nil {
+		return domain.App{}, err
+	}
+	if err := s.store.SetAppHasDatabase(ctx, app.ID, true); err != nil {
+		return domain.App{}, err
+	}
+	s.audit(ctx, actor, "database.provision", &app, nil)
+	app.HasDatabase = true
+	if err := s.redeployIfLive(ctx, app, actor.Email); err != nil {
+		s.log.Warn("redeploy after database provision", "app", app.Name, "err", err)
+	}
+	return s.store.GetAppByID(ctx, app.ID)
+}
+
+// --- deployments -------------------------------------------------------------
+
+// Trigger creates a deployment. With imageURI set the build is skipped and
+// the rollout reuses that image (rollbacks, env changes).
+func (s *Service) Trigger(ctx context.Context, app domain.App, trigger domain.Trigger, by, sha, message, imageURI string) (domain.Deployment, error) {
+	if s.aws == nil {
+		return domain.Deployment{}, ErrAWSUnavailable
+	}
+	if app.Status == domain.AppStatusDeleting {
+		return domain.Deployment{}, errors.New("app is being deleted")
+	}
+	busy, err := s.store.HasInProgress(ctx, app.ID)
+	if err != nil {
+		return domain.Deployment{}, err
+	}
+	if busy {
+		return domain.Deployment{}, ErrBusy
+	}
+	d := domain.Deployment{
+		AppID:         app.ID,
+		CommitSHA:     sha,
+		CommitMessage: message,
+		Trigger:       trigger,
+		TriggeredBy:   by,
+		BuildStatus:   domain.PhasePending,
+		RolloutStatus: domain.PhasePending,
+		ImageURI:      imageURI,
+	}
+	if imageURI != "" {
+		d.BuildStatus = domain.PhaseSkipped
+	}
+	if err := s.store.CreateDeployment(ctx, &d); err != nil {
+		return domain.Deployment{}, err
+	}
+	s.log.Info("deployment queued", "app", app.Name, "number", d.Number, "trigger", trigger, "sha", sha)
+	return d, nil
+}
+
+// DeployHead deploys the current head of the default branch.
+func (s *Service) DeployHead(ctx context.Context, actor domain.User, app domain.App) (domain.Deployment, error) {
+	if !s.gh.Configured() {
+		return domain.Deployment{}, ErrGitHubMissing
+	}
+	head, err := s.gh.BranchHead(ctx, app.InstallationID, app.RepoFullName, app.DefaultBranch)
+	if err != nil {
+		return domain.Deployment{}, fmt.Errorf("read branch head: %w", err)
+	}
+	d, err := s.Trigger(ctx, app, domain.TriggerManual, actor.Email, head.SHA, head.Message, "")
+	if err == nil {
+		s.audit(ctx, actor, "deploy.manual", &app, map[string]any{"number": d.Number, "sha": head.SHA})
+	}
+	return d, err
+}
+
+// Rollback redeploys a previous deployment's image.
+func (s *Service) Rollback(ctx context.Context, actor domain.User, app domain.App, target domain.Deployment) (domain.Deployment, error) {
+	if target.ImageURI == "" {
+		return domain.Deployment{}, ErrNoImage
+	}
+	d, err := s.Trigger(ctx, app, domain.TriggerRollback, actor.Email, target.CommitSHA, fmt.Sprintf("Rollback to #%d: %s", target.Number, target.CommitMessage), target.ImageURI)
+	if err == nil {
+		s.audit(ctx, actor, "deploy.rollback", &app, map[string]any{"number": d.Number, "target": target.Number})
+	}
+	return d, err
+}
+
+// HandlePush is the webhook entry point.
+func (s *Service) HandlePush(ev ghapp.PushEvent) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	app, err := s.store.GetAppByRepoID(ctx, ev.Repository.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return // repo the app can see but nobody deployed
+	}
+	if err != nil {
+		s.log.Error("lookup app for push", "repo", ev.Repository.FullName, "err", err)
+		return
+	}
+	// Keep the record fresh: renames and default-branch changes flow in here.
+	if app.RepoFullName != ev.Repository.FullName || app.DefaultBranch != ev.Repository.DefaultBranch {
+		_ = s.store.UpdateAppRepo(ctx, app.ID, ev.Repository.FullName, ev.Repository.DefaultBranch)
+		app.RepoFullName, app.DefaultBranch = ev.Repository.FullName, ev.Repository.DefaultBranch
+	}
+	if !ev.IsDefaultBranch() {
+		return
+	}
+	if ev.Installation.ID != 0 && ev.Installation.ID != app.InstallationID {
+		app.InstallationID = ev.Installation.ID
+	}
+	d, err := s.Trigger(ctx, app, domain.TriggerPush, "github", ev.After, ghappFirstLine(ev.HeadCommit.Message), "")
+	if errors.Is(err, ErrBusy) {
+		s.log.Info("push ignored, deployment in progress", "app", app.Name)
+		return
+	}
+	if err != nil {
+		s.log.Error("trigger from push", "app", app.Name, "err", err)
+		return
+	}
+	s.audit(ctx, domain.User{}, "deploy.push", &app, map[string]any{"number": d.Number, "sha": ev.After})
+}
+
+func ghappFirstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// --- logs --------------------------------------------------------------------
+
+func (s *Service) BuildLogs(ctx context.Context, d domain.Deployment) ([]awsx.LogLine, error) {
+	if s.aws == nil || d.BuildID == "" {
+		return nil, nil
+	}
+	res, err := s.aws.Build.Get(ctx, d.BuildID)
+	if err != nil || res.LogStream == "" {
+		return nil, err
+	}
+	return s.aws.Logs.Stream(ctx, res.LogGroup, res.LogStream, 2000)
+}
+
+func (s *Service) RuntimeLogs(ctx context.Context, app domain.App, since time.Time, limit int) ([]awsx.LogLine, error) {
+	if s.aws == nil {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	return s.aws.Logs.Filter(ctx, "/ecs/"+s.cfg.PlatformName+"/"+app.Name, "app/", since, limit)
+}
+
+// NewProvisioner builds the database provisioner from config: the admin
+// secret in AWS, or ADMIN_DATABASE_URL locally.
+func NewProvisioner(ctx context.Context, cfg config.Config, aws *awsx.Clients) (Provisioner, error) {
+	if cfg.AdminDatabaseURL != "" {
+		return provision.New(cfg.AdminDatabaseURL)
+	}
+	if aws == nil || cfg.DBSecretArn == "" {
+		return nil, nil
+	}
+	sec, err := aws.Secrets.GetJSON(ctx, cfg.DBSecretArn)
+	if err != nil {
+		return nil, fmt.Errorf("read db admin secret: %w", err)
+	}
+	return provision.New(provision.AdminURL(sec["username"], sec["password"], cfg.DBHost, cfg.DBPort))
+}
+
+// ControlPlaneDatabaseURL resolves the control plane's own connection string.
+func ControlPlaneDatabaseURL(ctx context.Context, cfg config.Config, aws *awsx.Clients) (string, error) {
+	if cfg.DatabaseURL != "" {
+		return cfg.DatabaseURL, nil
+	}
+	if aws == nil || cfg.DBSecretArn == "" {
+		return "", errors.New("DATABASE_URL or DB_SECRET_ARN is required")
+	}
+	sec, err := aws.Secrets.GetJSON(ctx, cfg.DBSecretArn)
+	if err != nil {
+		return "", fmt.Errorf("read db admin secret: %w", err)
+	}
+	u := provision.AdminURL(sec["username"], sec["password"], cfg.DBHost, cfg.DBPort)
+	return strings.Replace(u, "/postgres?", "/"+cfg.DBName+"?", 1), nil
+}
