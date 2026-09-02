@@ -434,6 +434,19 @@ func attachControlPlanePolicies(stack awscdk.Stack, role awsiam.Role, appStackRo
 				paramArn(stack, ssm.BuildTokenPrefix()+"/*"),
 			),
 		}),
+		// The one-click /setup/github flow stores the GitHub App credentials
+		// under the control-plane prefix. Scoped to exactly those three names
+		// so the task can write them once during setup but can never overwrite
+		// its own session secret or the Google client secret, which are set out
+		// of band and read-only to the running service.
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions: jsii.Strings("ssm:PutParameter", "ssm:AddTagsToResource"),
+			Resources: jsii.Strings(
+				paramArn(stack, ssm.ControlPlaneParamPrefix()+"/GITHUB_APP_ID"),
+				paramArn(stack, ssm.ControlPlaneParamPrefix()+"/GITHUB_WEBHOOK_SECRET"),
+				paramArn(stack, ssm.ControlPlaneParamPrefix()+"/GITHUB_APP_PRIVATE_KEY"),
+			),
+		}),
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions:   jsii.Strings("ssm:DescribeParameters"),
 			Resources: jsii.Strings("*"),
