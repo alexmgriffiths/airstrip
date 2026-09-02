@@ -9,7 +9,7 @@ import (
 
 const appCols = `a.id, a.name, a.owner_id, u.email, a.repo_id, a.repo_full_name, a.installation_id, a.default_branch,
 	a.framework, a.builder, a.build_command, a.start_command, a.output_dir, a.port, a.health_path, a.root_dir,
-	a.cpu, a.memory_mb, a.replicas, a.rule_priority, a.has_database, a.status, a.created_at, a.updated_at`
+	a.cpu, a.memory_mb, a.replicas, a.rule_priority, a.has_database, a.has_cache, a.require_auth, a.status, a.created_at, a.updated_at`
 
 const appFrom = ` FROM apps a JOIN users u ON u.id = a.owner_id `
 
@@ -17,7 +17,7 @@ func scanApp(row interface{ Scan(...any) error }) (domain.App, error) {
 	var a domain.App
 	err := row.Scan(&a.ID, &a.Name, &a.OwnerID, &a.OwnerEmail, &a.RepoID, &a.RepoFullName, &a.InstallationID, &a.DefaultBranch,
 		&a.Framework, &a.Builder, &a.BuildCommand, &a.StartCommand, &a.OutputDir, &a.Port, &a.HealthPath, &a.RootDir,
-		&a.CPU, &a.MemoryMB, &a.Replicas, &a.RulePriority, &a.HasDatabase, &a.Status, &a.CreatedAt, &a.UpdatedAt)
+		&a.CPU, &a.MemoryMB, &a.Replicas, &a.RulePriority, &a.HasDatabase, &a.HasCache, &a.RequireAuth, &a.Status, &a.CreatedAt, &a.UpdatedAt)
 	return a, wrapNotFound(err)
 }
 
@@ -39,11 +39,11 @@ func (s *Store) CreateApp(ctx context.Context, a *domain.App) error {
 	_, err = tx.Exec(ctx, `
 		INSERT INTO apps (id, name, owner_id, repo_id, repo_full_name, installation_id, default_branch,
 			framework, builder, build_command, start_command, output_dir, port, health_path, root_dir,
-			cpu, memory_mb, replicas, rule_priority, has_database, status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
+			cpu, memory_mb, replicas, rule_priority, has_database, status, require_auth)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
 		a.ID, a.Name, a.OwnerID, a.RepoID, a.RepoFullName, a.InstallationID, a.DefaultBranch,
 		a.Framework, a.Builder, a.BuildCommand, a.StartCommand, a.OutputDir, a.Port, a.HealthPath, a.RootDir,
-		a.CPU, a.MemoryMB, a.Replicas, a.RulePriority, a.HasDatabase, a.Status)
+		a.CPU, a.MemoryMB, a.Replicas, a.RulePriority, a.HasDatabase, a.Status, a.RequireAuth)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: an app with that name or repository already exists", ErrConflict)
@@ -121,10 +121,10 @@ func (s *Store) ListAppsByStatus(ctx context.Context, status domain.AppStatus) (
 func (s *Store) UpdateAppSettings(ctx context.Context, a domain.App) error {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE apps SET framework=$2, builder=$3, build_command=$4, start_command=$5, output_dir=$6, port=$7,
-			health_path=$8, root_dir=$9, cpu=$10, memory_mb=$11, replicas=$12, updated_at=now()
+			health_path=$8, root_dir=$9, cpu=$10, memory_mb=$11, replicas=$12, require_auth=$13, updated_at=now()
 		WHERE id = $1`,
 		a.ID, a.Framework, a.Builder, a.BuildCommand, a.StartCommand, a.OutputDir, a.Port,
-		a.HealthPath, a.RootDir, a.CPU, a.MemoryMB, a.Replicas)
+		a.HealthPath, a.RootDir, a.CPU, a.MemoryMB, a.Replicas, a.RequireAuth)
 	if err != nil {
 		return err
 	}
@@ -146,6 +146,11 @@ func (s *Store) SetAppStatus(ctx context.Context, id string, status domain.AppSt
 
 func (s *Store) SetAppHasDatabase(ctx context.Context, id string, has bool) error {
 	_, err := s.pool.Exec(ctx, `UPDATE apps SET has_database=$2, updated_at=now() WHERE id=$1`, id, has)
+	return err
+}
+
+func (s *Store) SetAppHasCache(ctx context.Context, id string, has bool) error {
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET has_cache=$2, updated_at=now() WHERE id=$1`, id, has)
 	return err
 }
 

@@ -115,6 +115,8 @@ func (s *Server) routes() {
 	m.Handle("PUT /api/v1/apps/{name}/env", user(s.withApp(s.handleSetEnv)))
 	m.Handle("DELETE /api/v1/apps/{name}/env/{key}", user(s.withApp(s.handleDeleteEnv)))
 	m.Handle("POST /api/v1/apps/{name}/database", user(s.withApp(s.handleProvisionDatabase)))
+	m.Handle("POST /api/v1/apps/{name}/cache", user(s.withApp(s.handleEnableCache)))
+	m.Handle("DELETE /api/v1/apps/{name}/cache", user(s.withApp(s.handleDisableCache)))
 	m.Handle("GET /api/v1/apps/{name}/audit", user(s.withApp(s.handleAppAudit)))
 
 	m.Handle("GET /api/v1/admin/users", admin(s.handleAdminUsers))
@@ -249,6 +251,8 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, deploy.ErrNoImage):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, deploy.ErrAuthUnavailable):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, deploy.ErrRepoNotAllowed):
 		writeError(w, http.StatusForbidden, err.Error())
 	default:

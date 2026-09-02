@@ -64,6 +64,16 @@ type Config struct {
 	AppStackRoleArn  string
 	SSMAppsRoot      string // /runway/sandbox/apps
 	SSMBuildTokens   string // /runway/sandbox/build/tokens
+
+	// Sign-in gating for apps (ALB authenticate-cognito). Optional.
+	CognitoPoolID       string
+	CognitoPoolArn      string
+	CognitoDomainPrefix string
+}
+
+// AuthGatingConfigured reports whether apps can be put behind Google sign-in.
+func (c Config) AuthGatingConfigured() bool {
+	return c.CognitoPoolID != "" && c.CognitoPoolArn != "" && c.CognitoDomainPrefix != "" && c.GoogleClientID != "" && c.GoogleClientSecret != ""
 }
 
 func Load() (Config, error) {
@@ -110,6 +120,10 @@ func Load() (Config, error) {
 		AppStackRoleArn:  os.Getenv("APP_STACK_ROLE_ARN"),
 		SSMAppsRoot:      envOr("SSM_APPS_ROOT", "/"+platform+"/"+stage+"/apps"),
 		SSMBuildTokens:   envOr("SSM_BUILD_TOKENS", "/"+platform+"/"+stage+"/build/tokens"),
+
+		CognitoPoolID:       os.Getenv("COGNITO_POOL_ID"),
+		CognitoPoolArn:      os.Getenv("COGNITO_POOL_ARN"),
+		CognitoDomainPrefix: os.Getenv("COGNITO_DOMAIN_PREFIX"),
 	}
 	if i := strings.Index(cfg.ECRRegistry, ".dkr.ecr."); i > 0 {
 		cfg.AWSAccountID = cfg.ECRRegistry[:i]

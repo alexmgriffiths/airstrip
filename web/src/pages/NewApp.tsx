@@ -168,6 +168,7 @@ function ReviewStep({ repo, onBack }: { repo: Repo; onBack: () => void }) {
   const [memoryMb, setMemoryMb] = useState(512)
   const [replicas, setReplicas] = useState<Replicas>(1)
   const [wantDatabase, setWantDatabase] = useState(false)
+  const [requireAuth, setRequireAuth] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
 
@@ -221,6 +222,7 @@ function ReviewStep({ repo, onBack }: { repo: Repo; onBack: () => void }) {
         memoryMb,
         replicas,
         wantDatabase,
+        requireAuth,
       })
       toast.notify(`Created ${app.name}. First deployment is on its way.`)
       navigate(`/apps/${app.name}`)
@@ -357,6 +359,17 @@ function ReviewStep({ repo, onBack }: { repo: Repo; onBack: () => void }) {
             onChange={setWantDatabase}
             label="Add a Postgres database"
             hint="A private database just for this app. The connection string is handed to it as DATABASE_URL."
+          />
+
+          <Switch
+            checked={requireAuth && meta.authGating}
+            onChange={setRequireAuth}
+            label="Require sign-in"
+            hint={
+              meta.authGating
+                ? `Visitors must sign in with a ${meta.githubOrg === 'fufild' ? 'fufild.com' : 'company'} Google account before they see the app. The app receives the signed-in user's email in a header.`
+                : 'Not available yet: an admin needs to finish the sign-in setup.'
+            }
           />
 
           <details className="advanced">

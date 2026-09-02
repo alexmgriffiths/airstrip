@@ -86,6 +86,31 @@ func TestDbIngress(t *testing.T) {
 	}
 }
 
+func TestCacheSidecar(t *testing.T) {
+	s := spec()
+	s.HasCache = true
+	out, _ := Render(s)
+	if !strings.Contains(out, `"Name": "redis"`) || !strings.Contains(out, `redis://localhost:6379`) {
+		t.Fatal("redis sidecar missing")
+	}
+	if strings.Contains(out, `"LaunchType"`) || !strings.Contains(out, `FARGATE_SPOT`) {
+		t.Fatal("app tasks must run on Fargate Spot via capacity provider strategy")
+	}
+}
+
+func TestRequireAuth(t *testing.T) {
+	s := spec()
+	s.RequireAuth, s.CognitoPoolArn, s.CognitoClientID, s.CognitoDomain = true, "arn:pool", "client", "runway-sandbox"
+	out, _ := Render(s)
+	if !strings.Contains(out, `"authenticate-cognito"`) || !strings.Contains(out, `"UserPoolDomain": "runway-sandbox"`) {
+		t.Fatal("cognito auth action missing")
+	}
+	plain, _ := Render(spec())
+	if strings.Contains(plain, "authenticate-cognito") {
+		t.Fatal("auth action must be absent by default")
+	}
+}
+
 func TestValidate(t *testing.T) {
 	s := spec()
 	s.ImageURI = ""

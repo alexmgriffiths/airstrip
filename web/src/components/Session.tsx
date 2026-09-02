@@ -17,7 +17,7 @@ const fallbackMeta: Meta = {
   baseDomain: '',
   githubOrg: '',
   githubAppConfigured: false,
-  githubInstallUrl: '',
+  githubInstallUrl: '', authGating: false, authRedirectUri: '',
 }
 
 /**

@@ -94,6 +94,14 @@ func (f *fakeStore) SetAppHasDatabase(_ context.Context, id string, has bool) er
 	f.apps[id] = a
 	return nil
 }
+func (f *fakeStore) SetAppHasCache(_ context.Context, id string, has bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a := f.apps[id]
+	a.HasCache = has
+	f.apps[id] = a
+	return nil
+}
 func (f *fakeStore) DeleteApp(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

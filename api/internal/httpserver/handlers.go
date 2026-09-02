@@ -82,6 +82,8 @@ type appJSON struct {
 	MemoryMB         int             `json:"memoryMb"`
 	Replicas         int             `json:"replicas"`
 	HasDatabase      bool            `json:"hasDatabase"`
+	HasCache         bool            `json:"hasCache"`
+	RequireAuth      bool            `json:"requireAuth"`
 	Status           string          `json:"status"`
 	CreatedAt        time.Time       `json:"createdAt"`
 	UpdatedAt        time.Time       `json:"updatedAt"`
@@ -95,7 +97,7 @@ func (s *Server) toApp(r *http.Request, a domain.App) appJSON {
 		RepoID: a.RepoID, RepoFullName: a.RepoFullName, DefaultBranch: a.DefaultBranch, RootDir: a.RootDir,
 		Framework: a.Framework, Builder: string(a.Builder), BuildCommand: a.BuildCommand, StartCommand: a.StartCommand,
 		OutputDir: a.OutputDir, Port: a.Port, HealthPath: a.HealthPath, CPU: a.CPU, MemoryMB: a.MemoryMB,
-		Replicas: a.Replicas, HasDatabase: a.HasDatabase, Status: string(a.Status), CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
+		Replicas: a.Replicas, HasDatabase: a.HasDatabase, HasCache: a.HasCache, RequireAuth: a.RequireAuth, Status: string(a.Status), CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 	}
 	if d, err := s.store.LatestDeployment(r.Context(), a.ID); err == nil {
 		dj := toDeployment(d)
@@ -162,6 +164,8 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"githubOrg":           s.cfg.GitHubOrg,
 		"githubAppConfigured": s.gh.Configured(),
 		"githubInstallUrl":    installURL,
+		"authGating":          s.deploy.AuthGatingAvailable(),
+		"authRedirectUri":     s.deploy.CognitoRedirectURI(),
 	})
 }
 
@@ -269,6 +273,7 @@ type createAppBody struct {
 	MemoryMB     int    `json:"memoryMb"`
 	Replicas     int    `json:"replicas"`
 	WantDatabase bool   `json:"wantDatabase"`
+	RequireAuth  bool   `json:"requireAuth"`
 }
 
 func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
@@ -281,7 +286,7 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 	app, err := s.deploy.CreateApp(r.Context(), u, deploy.CreateAppInput{
 		Name: strings.TrimSpace(b.Name), RepoID: b.RepoID, RootDir: b.RootDir, Builder: domain.Builder(b.Builder),
 		Framework: b.Framework, BuildCommand: b.BuildCommand, StartCommand: b.StartCommand, OutputDir: b.OutputDir,
-		Port: b.Port, HealthPath: b.HealthPath, CPU: b.CPU, MemoryMB: b.MemoryMB, Replicas: b.Replicas, WantDatabase: b.WantDatabase,
+		Port: b.Port, HealthPath: b.HealthPath, CPU: b.CPU, MemoryMB: b.MemoryMB, Replicas: b.Replicas, WantDatabase: b.WantDatabase, RequireAuth: b.RequireAuth,
 	})
 	if err != nil {
 		if app.ID != "" {
@@ -341,6 +346,7 @@ type updateAppBody struct {
 	CPU          *int    `json:"cpu"`
 	MemoryMB     *int    `json:"memoryMb"`
 	Replicas     *int    `json:"replicas"`
+	RequireAuth  *bool   `json:"requireAuth"`
 }
 
 func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request, app domain.App) {
@@ -352,7 +358,7 @@ func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request, app dom
 	}
 	in := deploy.UpdateAppInput{
 		RootDir: b.RootDir, BuildCommand: b.BuildCommand, StartCommand: b.StartCommand, OutputDir: b.OutputDir,
-		Port: b.Port, HealthPath: b.HealthPath, CPU: b.CPU, MemoryMB: b.MemoryMB, Replicas: b.Replicas,
+		Port: b.Port, HealthPath: b.HealthPath, CPU: b.CPU, MemoryMB: b.MemoryMB, Replicas: b.Replicas, RequireAuth: b.RequireAuth,
 	}
 	if b.Builder != nil {
 		bd := domain.Builder(*b.Builder)
@@ -535,6 +541,26 @@ func (s *Server) handleProvisionDatabase(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"provisioned": true})
+}
+
+func (s *Server) handleEnableCache(w http.ResponseWriter, r *http.Request, app domain.App) {
+	u, _ := auth.UserFrom(r.Context())
+	updated, err := s.deploy.SetCache(r.Context(), u, app, true)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.toApp(r, updated))
+}
+
+func (s *Server) handleDisableCache(w http.ResponseWriter, r *http.Request, app domain.App) {
+	u, _ := auth.UserFrom(r.Context())
+	updated, err := s.deploy.SetCache(r.Context(), u, app, false)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.toApp(r, updated))
 }
 
 // --- audit -------------------------------------------------------------------

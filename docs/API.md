@@ -33,6 +33,8 @@ type Meta = {
   githubOrg: string;         // "fufild"
   githubAppConfigured: boolean;   // app id + key present
   githubInstallUrl: string;  // where to install the app on the org, "" if unknown
+  authGating: boolean;       // apps can require sign-in
+  authRedirectUri: string;   // register this once in the Google OAuth client
 };
 ```
 
@@ -95,6 +97,8 @@ type App = {
   memoryMb: number;          // 512..2048
   replicas: 0 | 1 | 2;
   hasDatabase: boolean;
+  hasCache: boolean;         // Redis sidecar in the task, REDIS_URL=redis://localhost:6379
+  requireAuth: boolean;      // ALB requires a fufild.com Google sign-in before forwarding
   status: "new" | "active" | "deleting";
   createdAt: string;
   updatedAt: string;
@@ -125,7 +129,7 @@ type Deployment = {
 | GET | `/api/v1/apps` | `App[]`. Members get their own, admins get all. |
 | POST | `/api/v1/apps` | `CreateApp` below → `201 App`. Provisions ECR, SSM prefix, optional database, and enqueues the first deployment. |
 | GET | `/api/v1/apps/{name}` | `App` |
-| PATCH | `/api/v1/apps/{name}` | Any subset of `rootDir, builder, buildCommand, startCommand, outputDir, port, healthPath, cpu, memoryMb, replicas`. Returns `App`. Does not redeploy by itself. |
+| PATCH | `/api/v1/apps/{name}` | Any subset of `rootDir, builder, buildCommand, startCommand, outputDir, port, healthPath, cpu, memoryMb, replicas, requireAuth`. Returns `App`. Only a `requireAuth` change redeploys by itself. |
 | DELETE | `/api/v1/apps/{name}` | `202`. Deletes the stack, ECR repo, SSM prefix, and database. |
 | POST | `/api/v1/apps/{name}/deploy` | Deploy the current head of the default branch → `202 Deployment`. |
 | GET | `/api/v1/apps/{name}/deployments` | `Deployment[]`, newest first. |
@@ -137,6 +141,8 @@ type Deployment = {
 | PUT | `/api/v1/apps/{name}/env` | `{ "vars": { "KEY": "value", ... } }` → `EnvVar[]`. Upserts. Values go straight to SSM. |
 | DELETE | `/api/v1/apps/{name}/env/{key}` | `204` |
 | POST | `/api/v1/apps/{name}/database` | Provisions a database + role, sets `DATABASE_URL` → `{ "provisioned": true }`. Idempotent. |
+| POST | `/api/v1/apps/{name}/cache` | Adds a Redis sidecar to the task and redeploys → `App`. |
+| DELETE | `/api/v1/apps/{name}/cache` | Removes it and redeploys → `App`. |
 | GET | `/api/v1/apps/{name}/audit` | `AuditEvent[]`, newest first. |
 
 ```ts
@@ -154,6 +160,7 @@ type CreateApp = {
   memoryMb?: number;
   replicas?: 0 | 1 | 2;
   wantDatabase?: boolean;
+  requireAuth?: boolean;     // 503 if meta.authGating is false
 };
 
 type EnvVar = { key: string; updatedBy: string; updatedAt: string };

@@ -6,6 +6,7 @@ import (
 	"runway/infra/internal/outputs"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awscognito"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsecr"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsecs"
@@ -75,8 +76,27 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 		RemovalPolicy: awscdk.RemovalPolicy_DESTROY,
 	})
 
+	// --- sign-in gating ------------------------------------------------------
+	// A Cognito pool federated to the platform's Google OAuth client. Apps
+	// that require sign-in get an ALB authenticate-cognito action; the Google
+	// provider and app client are created by the control plane at runtime so
+	// the Google secret stays in SSM.
+	pool := awscognito.NewUserPool(stack, jsii.String("AuthPool"), &awscognito.UserPoolProps{
+		UserPoolName:      jsii.String(core.AppName + "-" + core.Stage + "-apps"),
+		SelfSignUpEnabled: jsii.Bool(false),
+		RemovalPolicy:     awscdk.RemovalPolicy_DESTROY,
+	})
+	domainPrefix := core.AppName + "-" + core.Stage + "-" + *stack.Account()
+	pool.AddDomain(jsii.String("AuthDomain"), &awscognito.UserPoolDomainOptions{
+		CognitoDomain: &awscognito.CognitoDomainOptions{DomainPrefix: jsii.String(domainPrefix)},
+	})
+
 	// --- CloudFormation service role for per-app stacks ---------------------
 	appStackRole := newAppStackRole(stack, core)
+	appStackRole.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+		Actions:   jsii.Strings("cognito-idp:DescribeUserPoolClient"),
+		Resources: jsii.Strings(*pool.UserPoolArn()),
+	}))
 
 	// --- execution role (pull image, write logs, read own secrets) -----------
 	execRole := awsiam.NewRole(stack, jsii.String("ExecutionRole"), &awsiam.RoleProps{
@@ -96,6 +116,13 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 		Description: jsii.String(core.AppName + " control plane"),
 	})
 	attachControlPlanePolicies(stack, taskRole, appStackRole, core, props)
+	taskRole.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+		Actions: jsii.Strings(
+			"cognito-idp:DescribeIdentityProvider", "cognito-idp:CreateIdentityProvider", "cognito-idp:UpdateIdentityProvider",
+			"cognito-idp:ListUserPoolClients", "cognito-idp:DescribeUserPoolClient", "cognito-idp:CreateUserPoolClient", "cognito-idp:UpdateUserPoolClient",
+		),
+		Resources: jsii.Strings(*pool.UserPoolArn()),
+	}))
 
 	// --- task definition -----------------------------------------------------
 	taskDef := awsecs.NewFargateTaskDefinition(stack, jsii.String("TaskDef"), &awsecs.FargateTaskDefinitionProps{
@@ -118,31 +145,34 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 	}
 
 	env := map[string]*string{
-		"PORT":                 jsii.String("8080"),
-		"STAGE":                jsii.String(core.Stage),
-		"PLATFORM_NAME":        jsii.String(core.AppName),
-		"BASE_DOMAIN":          jsii.String(core.BaseDomain),
-		"PUBLIC_URL":           jsii.String("https://" + hostname),
-		"AWS_REGION":           jsii.String(*stack.Region()),
-		"GITHUB_ORG":           jsii.String(props.GitHubOrg),
-		"ALLOWED_EMAIL_DOMAIN": jsii.String(props.AllowedEmailDom),
-		"CODEBUILD_PROJECT":    jsii.String(props.BuildProject),
-		"BUILD_LOG_GROUP":      jsii.String(props.BuildLogGroup),
-		"ECR_REGISTRY":         jsii.String(*stack.Account() + ".dkr.ecr." + *stack.Region() + ".amazonaws.com"),
-		"DB_SECRET_ARN":        jsii.String(props.DbSecretArn),
-		"DB_HOST":              jsii.String(props.DbHost),
-		"DB_PORT":              jsii.String(props.DbPort),
-		"DB_NAME":              jsii.String(core.AppName),
-		"ECS_CLUSTER":          jsii.String(*props.Cluster.ClusterName()),
-		"VPC_ID":               jsii.String(*props.Vpc.VpcId()),
-		"PRIVATE_SUBNET_IDS":   jsii.String(joinSubnetIds(props.Vpc.PrivateSubnets())),
-		"ALB_LISTENER_ARN":     jsii.String(*props.HttpsListener.ListenerArn()),
-		"ALB_SG_ID":            jsii.String(*props.AlbSecurityGrp.SecurityGroupId()),
-		"DB_SG_ID":             jsii.String(props.DbSecurityGroupId),
-		"APP_STACK_ROLE_ARN":   jsii.String(*appStackRole.RoleArn()),
-		"SSM_APPS_ROOT":        jsii.String(ssm.AppsRoot()),
-		"SSM_BUILD_TOKENS":     jsii.String(ssm.BuildTokenPrefix()),
-		"STATIC_DIR":           jsii.String("/app/web"),
+		"PORT":                  jsii.String("8080"),
+		"STAGE":                 jsii.String(core.Stage),
+		"PLATFORM_NAME":         jsii.String(core.AppName),
+		"BASE_DOMAIN":           jsii.String(core.BaseDomain),
+		"PUBLIC_URL":            jsii.String("https://" + hostname),
+		"AWS_REGION":            jsii.String(*stack.Region()),
+		"GITHUB_ORG":            jsii.String(props.GitHubOrg),
+		"ALLOWED_EMAIL_DOMAIN":  jsii.String(props.AllowedEmailDom),
+		"CODEBUILD_PROJECT":     jsii.String(props.BuildProject),
+		"BUILD_LOG_GROUP":       jsii.String(props.BuildLogGroup),
+		"ECR_REGISTRY":          jsii.String(*stack.Account() + ".dkr.ecr." + *stack.Region() + ".amazonaws.com"),
+		"DB_SECRET_ARN":         jsii.String(props.DbSecretArn),
+		"DB_HOST":               jsii.String(props.DbHost),
+		"DB_PORT":               jsii.String(props.DbPort),
+		"DB_NAME":               jsii.String(core.AppName),
+		"ECS_CLUSTER":           jsii.String(*props.Cluster.ClusterName()),
+		"VPC_ID":                jsii.String(*props.Vpc.VpcId()),
+		"PRIVATE_SUBNET_IDS":    jsii.String(joinSubnetIds(props.Vpc.PrivateSubnets())),
+		"ALB_LISTENER_ARN":      jsii.String(*props.HttpsListener.ListenerArn()),
+		"ALB_SG_ID":             jsii.String(*props.AlbSecurityGrp.SecurityGroupId()),
+		"DB_SG_ID":              jsii.String(props.DbSecurityGroupId),
+		"APP_STACK_ROLE_ARN":    jsii.String(*appStackRole.RoleArn()),
+		"SSM_APPS_ROOT":         jsii.String(ssm.AppsRoot()),
+		"SSM_BUILD_TOKENS":      jsii.String(ssm.BuildTokenPrefix()),
+		"STATIC_DIR":            jsii.String("/app/web"),
+		"COGNITO_POOL_ID":       jsii.String(*pool.UserPoolId()),
+		"COGNITO_POOL_ARN":      jsii.String(*pool.UserPoolArn()),
+		"COGNITO_DOMAIN_PREFIX": jsii.String(domainPrefix),
 	}
 
 	container := taskDef.AddContainer(jsii.String("api"), &awsecs.ContainerDefinitionOptions{
@@ -218,6 +248,10 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 	iconst.PutStringParam(stack, "SsmAppStackRoleArn", iconst.StringParamProps{Name: ssm.AppStackRoleArn(), Value: *appStackRole.RoleArn()})
 
 	awscdk.NewCfnOutput(stack, jsii.String("Url"), &awscdk.CfnOutputProps{Value: jsii.String("https://" + hostname)})
+	awscdk.NewCfnOutput(stack, jsii.String("GoogleRedirectUri"), &awscdk.CfnOutputProps{
+		Value:       jsii.String("https://" + domainPrefix + ".auth." + *stack.Region() + ".amazoncognito.com/oauth2/idpresponse"),
+		Description: jsii.String("Add as an authorized redirect URI on the Google OAuth client (once)"),
+	})
 
 	return &ControlPlaneStack{Stack: stack, Service: service}
 }

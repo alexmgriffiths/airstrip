@@ -14,7 +14,7 @@ no Redis, no per-tenant placeholders, plus three new stacks (`oidc`,
 
 | Stack | Contents |
 |---|---|
-| `runway-sandbox-network` | VPC, public / private / isolated subnets across 3 AZs, one NAT, S3 gateway endpoint, interface endpoints for ECR, Logs, Secrets Manager, SSM, KMS |
+| `runway-sandbox-network` | VPC, public / private / isolated subnets, one NAT, S3 gateway endpoint. No interface endpoints (NAT carries the few MB/day of AWS API traffic) |
 | `runway-sandbox-platform` | ECS cluster `runway-sandbox`, Cloud Map namespace |
 | `runway-sandbox-cert` | Wildcard ACM certificate for `sandbox.fufild.com` + `*.sandbox.fufild.com`, DNS-validated, retained on delete. Free. |
 | `runway-sandbox-edge` | Internet-facing ALB, HTTP→HTTPS, HTTPS listener with the imported `*.sandbox.fufild.com` cert, 404 default, access logs |
@@ -80,6 +80,6 @@ Then:
 
 ## Cost floor
 
-Per account, always on: NAT (~$33/mo), 5 interface endpoints (~$36/mo),
-RDS `t4g.micro` (~$12/mo), bastion (~$6/mo), ALB (~$17/mo), the control
-plane task (~$18/mo). Apps add ~$9/mo each at 256 CPU / 512 MiB.
+Per account, always on: NAT (~$33/mo), RDS `t4g.micro` (~$15/mo), bastion
+(~$7/mo), ALB (~$22/mo), the control plane task (~$18/mo): roughly $95/mo.
+Apps run on Fargate Spot and add ~$3/mo each at 256 CPU / 512 MiB.

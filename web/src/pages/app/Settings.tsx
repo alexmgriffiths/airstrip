@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../../api/client'
 import type { Builder, Cpu, Replicas, UpdateApp } from '../../api/types'
-import { Field } from '../../components/Field'
+import { Field, Switch } from '../../components/Field'
 import { ErrorNote } from '../../components/Notice'
 import { useToast } from '../../components/Toast'
 import { useApp } from '../AppDetail'
@@ -108,6 +108,12 @@ export function Settings() {
               <input id="health" className="input input--mono" value={form.healthPath} onChange={(e) => set('healthPath', e.target.value)} />
             </Field>
           </div>
+          <Switch
+            checked={form.requireAuth}
+            onChange={(v) => set('requireAuth', v)}
+            label="Require sign-in"
+            hint="Visitors must sign in with a company Google account before the app answers. Saving this redeploys the app."
+          />
           <div className="grid-3">
             <Field label="CPU" htmlFor="cpu">
               <select id="cpu" className="select" value={form.cpu} onChange={(e) => set('cpu', Number(e.target.value) as Cpu)}>
@@ -213,5 +219,6 @@ function pick(app: ReturnType<typeof useApp>['app']): Required<UpdateApp> {
     cpu: app.cpu,
     memoryMb: app.memoryMb,
     replicas: app.replicas,
+    requireAuth: app.requireAuth,
   }
 }

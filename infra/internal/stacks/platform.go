@@ -41,6 +41,8 @@ func NewPlatformStack(scope constructs.Construct, id string, props *PlatformStac
 		Vpc:               props.Vpc,
 		ClusterName:       jsii.String(props.Core.AppName + "-" + props.Core.Stage),
 		ContainerInsights: jsii.Bool(true),
+		// FARGATE + FARGATE_SPOT so per-app stacks can run on Spot.
+		EnableFargateCapacityProviders: jsii.Bool(true),
 	})
 
 	// Publish SSM outputs

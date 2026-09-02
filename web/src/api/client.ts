@@ -88,6 +88,8 @@ export const api = {
 
   provisionDatabase: (name: string) =>
     request<{ provisioned: boolean }>('POST', `/api/v1/apps/${enc(name)}/database`),
+  enableCache: (name: string) => request<App>('POST', `/api/v1/apps/${enc(name)}/cache`),
+  disableCache: (name: string) => request<App>('DELETE', `/api/v1/apps/${enc(name)}/cache`),
   appAudit: (name: string) => request<AuditEvent[]>('GET', `/api/v1/apps/${enc(name)}/audit`),
 
   adminUsers: () => request<User[]>('GET', '/api/v1/admin/users'),

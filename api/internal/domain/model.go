@@ -61,6 +61,8 @@ type App struct {
 
 	RulePriority int  // ALB listener rule priority, allocated at creation
 	HasDatabase  bool // a database + role were provisioned on the shared Postgres
+	HasCache     bool // a Redis sidecar runs in the task, reachable at localhost:6379
+	RequireAuth  bool // ALB requires a fufild.com Google sign-in before forwarding
 
 	Status    AppStatus
 	CreatedAt time.Time
@@ -233,7 +235,7 @@ func ValidEnvKey(key string) error {
 		return fmt.Errorf("%q is not a valid variable name (UPPER_SNAKE_CASE, max 64 chars)", key)
 	}
 	switch key {
-	case "PORT", "DATABASE_URL":
+	case "PORT", "DATABASE_URL", "REDIS_URL":
 		return fmt.Errorf("%s is managed by the platform", key)
 	}
 	return nil

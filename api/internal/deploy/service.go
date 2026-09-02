@@ -23,11 +23,12 @@ import (
 )
 
 var (
-	ErrAWSUnavailable = errors.New("deployments are not available: AWS is not configured on this control plane")
-	ErrGitHubMissing  = errors.New("the GitHub App is not configured yet; an admin needs to finish setup")
-	ErrBusy           = errors.New("a deployment is already in progress for this app")
-	ErrNoImage        = errors.New("that deployment never produced an image")
-	ErrRepoNotAllowed = errors.New("this repository is not on the allowlist; an admin can add it under Admin → Deployable repositories")
+	ErrAWSUnavailable  = errors.New("deployments are not available: AWS is not configured on this control plane")
+	ErrGitHubMissing   = errors.New("the GitHub App is not configured yet; an admin needs to finish setup")
+	ErrBusy            = errors.New("a deployment is already in progress for this app")
+	ErrNoImage         = errors.New("that deployment never produced an image")
+	ErrRepoNotAllowed  = errors.New("this repository is not on the allowlist; an admin can add it under Admin → Deployable repositories")
+	ErrAuthUnavailable = errors.New("sign-in gating is not configured on this platform yet")
 )
 
 // Provisioner is what deploy needs from the database provisioner.
@@ -43,6 +44,55 @@ type Service struct {
 	aws   *awsx.Clients // nil when AWS is not configured (local dev)
 	db    Provisioner   // nil when no admin DB connection is available
 	log   *slog.Logger
+
+	cognitoClientID string // set by EnsureAuth; empty means gating unavailable
+}
+
+// EnsureAuth prepares the Cognito pool for sign-in gating: the Google
+// identity provider (using the platform's Google OAuth client) and the app
+// client whose callback list the control plane maintains. Safe to call on
+// every boot.
+func (s *Service) EnsureAuth(ctx context.Context) error {
+	if s.aws == nil || s.aws.Auth == nil || !s.cfg.AuthGatingConfigured() {
+		s.log.Info("sign-in gating unavailable: cognito or google not configured")
+		return nil
+	}
+	if err := s.aws.Auth.EnsureGoogleProvider(ctx, s.cfg.CognitoPoolID, s.cfg.GoogleClientID, s.cfg.GoogleClientSecret); err != nil {
+		return fmt.Errorf("cognito google provider: %w", err)
+	}
+	id, err := s.aws.Auth.EnsureClient(ctx, s.cfg.CognitoPoolID, "", s.cfg.PublicURL+"/oauth2/idpresponse")
+	if err != nil {
+		return fmt.Errorf("cognito app client: %w", err)
+	}
+	s.cognitoClientID = id
+	s.log.Info("sign-in gating ready", "clientId", id, "domain", s.cfg.CognitoDomainPrefix)
+	return nil
+}
+
+// AuthGatingAvailable reports whether apps can require sign-in.
+func (s *Service) AuthGatingAvailable() bool { return s.cognitoClientID != "" }
+
+// CognitoRedirectURI is the one redirect URI to register in the Google
+// OAuth client, shared by every gated app.
+func (s *Service) CognitoRedirectURI() string {
+	if s.cfg.CognitoDomainPrefix == "" {
+		return ""
+	}
+	return "https://" + s.cfg.CognitoDomainPrefix + ".auth." + s.cfg.AWSRegion + ".amazoncognito.com/oauth2/idpresponse"
+}
+
+func (s *Service) callbackURL(app domain.App) string { return s.AppURL(app) + "/oauth2/idpresponse" }
+
+// syncAuthCallback registers or removes the app's callback on the Cognito
+// client according to app.RequireAuth.
+func (s *Service) syncAuthCallback(ctx context.Context, app domain.App) error {
+	if !s.AuthGatingAvailable() {
+		if app.RequireAuth {
+			return ErrAuthUnavailable
+		}
+		return nil
+	}
+	return s.aws.Auth.SetCallback(ctx, s.cfg.CognitoPoolID, s.cognitoClientID, s.callbackURL(app), app.RequireAuth)
 }
 
 func New(cfg config.Config, st Store, gh GitHub, aws *awsx.Clients, db Provisioner, log *slog.Logger) *Service {
@@ -166,6 +216,7 @@ type CreateAppInput struct {
 	MemoryMB     int
 	Replicas     int
 	WantDatabase bool
+	RequireAuth  bool
 }
 
 func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateAppInput) (domain.App, error) {
@@ -208,16 +259,25 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 		CPU:            in.CPU,
 		MemoryMB:       in.MemoryMB,
 		Replicas:       in.Replicas,
+		RequireAuth:    in.RequireAuth,
 		Status:         domain.AppStatusNew,
 	}
 	applyDefaults(&app)
 	if err := validateApp(app); err != nil {
 		return domain.App{}, err
 	}
+	if app.RequireAuth && !s.AuthGatingAvailable() {
+		return domain.App{}, ErrAuthUnavailable
+	}
 	if err := s.store.CreateApp(ctx, &app); err != nil {
 		return domain.App{}, err
 	}
-	s.audit(ctx, actor, "app.create", &app, map[string]any{"repo": app.RepoFullName, "builder": app.Builder})
+	s.audit(ctx, actor, "app.create", &app, map[string]any{"repo": app.RepoFullName, "builder": app.Builder, "requireAuth": app.RequireAuth})
+	if app.RequireAuth {
+		if err := s.syncAuthCallback(ctx, app); err != nil {
+			return app, fmt.Errorf("app created but sign-in could not be registered: %w", err)
+		}
+	}
 
 	if s.aws != nil {
 		if _, err := s.aws.Images.EnsureRepo(ctx, s.imageRepo(app), s.tags(app)); err != nil {
@@ -299,6 +359,7 @@ type UpdateAppInput struct {
 	CPU          *int
 	MemoryMB     *int
 	Replicas     *int
+	RequireAuth  *bool
 }
 
 func (s *Service) UpdateApp(ctx context.Context, actor domain.User, app domain.App, in UpdateAppInput) (domain.App, error) {
@@ -327,15 +388,29 @@ func (s *Service) UpdateApp(ctx context.Context, actor domain.User, app domain.A
 	if in.Replicas != nil {
 		app.Replicas = *in.Replicas
 	}
+	authChanged := in.RequireAuth != nil && *in.RequireAuth != app.RequireAuth
+	if in.RequireAuth != nil {
+		app.RequireAuth = *in.RequireAuth
+	}
 	app.RootDir = strings.Trim(app.RootDir, "/")
 	applyDefaults(&app)
 	if err := validateApp(app); err != nil {
 		return domain.App{}, err
 	}
+	if authChanged {
+		if err := s.syncAuthCallback(ctx, app); err != nil {
+			return domain.App{}, err
+		}
+	}
 	if err := s.store.UpdateAppSettings(ctx, app); err != nil {
 		return domain.App{}, err
 	}
-	s.audit(ctx, actor, "app.update", &app, map[string]any{"builder": app.Builder, "cpu": app.CPU, "memoryMb": app.MemoryMB, "replicas": app.Replicas, "port": app.Port})
+	s.audit(ctx, actor, "app.update", &app, map[string]any{"builder": app.Builder, "cpu": app.CPU, "memoryMb": app.MemoryMB, "replicas": app.Replicas, "port": app.Port, "requireAuth": app.RequireAuth})
+	if authChanged {
+		if err := s.redeployIfLive(ctx, app, actor.Email); err != nil {
+			s.log.Warn("redeploy after auth change", "app", app.Name, "err", err)
+		}
+	}
 	return s.store.GetAppByID(ctx, app.ID)
 }
 
@@ -441,6 +516,32 @@ func (s *Service) ProvisionDatabase(ctx context.Context, actor domain.User, app 
 	app.HasDatabase = true
 	if err := s.redeployIfLive(ctx, app, actor.Email); err != nil {
 		s.log.Warn("redeploy after database provision", "app", app.Name, "err", err)
+	}
+	return s.store.GetAppByID(ctx, app.ID)
+}
+
+// --- cache -------------------------------------------------------------------
+
+// SetCache turns the Redis sidecar on or off and redeploys so the task
+// definition changes. REDIS_URL is set by the template, not SSM.
+func (s *Service) SetCache(ctx context.Context, actor domain.User, app domain.App, enabled bool) (domain.App, error) {
+	if s.aws == nil {
+		return domain.App{}, ErrAWSUnavailable
+	}
+	if app.HasCache == enabled {
+		return app, nil
+	}
+	if err := s.store.SetAppHasCache(ctx, app.ID, enabled); err != nil {
+		return domain.App{}, err
+	}
+	action := "cache.enable"
+	if !enabled {
+		action = "cache.disable"
+	}
+	s.audit(ctx, actor, action, &app, nil)
+	app.HasCache = enabled
+	if err := s.redeployIfLive(ctx, app, actor.Email); err != nil {
+		s.log.Warn("redeploy after cache change", "app", app.Name, "err", err)
 	}
 	return s.store.GetAppByID(ctx, app.ID)
 }

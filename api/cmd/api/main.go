@@ -87,6 +87,9 @@ func main() {
 	}
 
 	dep := deploy.New(cfg, st, gh, clients, prov, logger)
+	if err := dep.EnsureAuth(ctx); err != nil {
+		logger.Warn("sign-in gating setup failed; apps cannot require sign-in until fixed", "err", err)
+	}
 	sessions := auth.NewSessions(cfg.SessionSecret, !cfg.Local)
 	google := auth.NewGoogle(cfg.GoogleClientID, cfg.GoogleClientSecret, cfg.PublicURL, cfg.AllowedEmailDomain, cfg.AdminEmails, sessions, st, logger)
 

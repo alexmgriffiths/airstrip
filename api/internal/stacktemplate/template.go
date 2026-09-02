@@ -40,6 +40,11 @@ type Spec struct {
 	AlbSgID         string
 	DbSgID          string // ingress added only when HasDatabase
 	HasDatabase     bool
+	HasCache        bool // add a Redis sidecar container
+	RequireAuth     bool // ALB authenticate-cognito before forwarding
+	CognitoPoolArn  string
+	CognitoClientID string
+	CognitoDomain   string // hosted UI domain prefix
 	RulePriority    int
 	SSMParamPrefix  string   // /runway/sandbox/apps/{app}
 	SecretKeys      []string // env var names, one SSM SecureString each
@@ -68,6 +73,16 @@ func Render(s Spec) (string, error) {
 
 	paramArn := func(key string) string {
 		return fmt.Sprintf("arn:aws:ssm:%s:%s:parameter%s/%s", s.Region, s.AccountID, s.SSMParamPrefix, key)
+	}
+
+	env := []map[string]string{
+		{"Name": "PORT", "Value": fmt.Sprint(s.Port)},
+		{"Name": "RUNWAY_APP", "Value": s.AppName},
+		{"Name": "RUNWAY_URL", "Value": "https://" + s.Hostname},
+		{"Name": "NODE_ENV", "Value": "production"},
+	}
+	if s.HasCache {
+		env = append(env, map[string]string{"Name": "REDIS_URL", "Value": "redis://localhost:6379"})
 	}
 
 	secrets := make([]map[string]string, 0, len(keys))
@@ -164,31 +179,7 @@ func Render(s Spec) (string, error) {
 				"RuntimePlatform":         map[string]string{"CpuArchitecture": "X86_64", "OperatingSystemFamily": "LINUX"},
 				"ExecutionRoleArn":        ref("ExecutionRole", "Arn"),
 				"TaskRoleArn":             ref("TaskRole", "Arn"),
-				"ContainerDefinitions": []map[string]any{{
-					"Name":      "app",
-					"Image":     s.ImageURI,
-					"Essential": true,
-					"PortMappings": []map[string]any{{
-						"ContainerPort": s.Port, "Protocol": "tcp",
-					}},
-					"Environment": []map[string]string{
-						{"Name": "PORT", "Value": fmt.Sprint(s.Port)},
-						{"Name": "RUNWAY_APP", "Value": s.AppName},
-						{"Name": "RUNWAY_URL", "Value": "https://" + s.Hostname},
-						{"Name": "NODE_ENV", "Value": "production"},
-					},
-					"Secrets": secrets,
-					"LogConfiguration": map[string]any{
-						"LogDriver": "awslogs",
-						"Options": map[string]string{
-							"awslogs-group":         logGroupName,
-							"awslogs-region":        s.Region,
-							"awslogs-stream-prefix": "app",
-						},
-					},
-					"LinuxParameters": map[string]any{"InitProcessEnabled": true},
-				}},
-				"Tags": tags,
+				"ContainerDefinitions":    containers(s, env, secrets, logGroupName),
 			},
 		},
 		"TargetGroup": map[string]any{
@@ -219,21 +210,20 @@ func Render(s Spec) (string, error) {
 					"Field":            "host-header",
 					"HostHeaderConfig": map[string]any{"Values": []string{s.Hostname}},
 				}},
-				"Actions": []map[string]any{{
-					"Type":           "forward",
-					"TargetGroupArn": ref("TargetGroup", ""),
-				}},
+				"Actions": ruleActions(s),
 			},
 		},
 		"Service": map[string]any{
 			"Type":      "AWS::ECS::Service",
 			"DependsOn": []string{"ListenerRule"},
 			"Properties": map[string]any{
-				"ServiceName":    roleName,
-				"Cluster":        s.ClusterName,
-				"LaunchType":     "FARGATE",
-				"TaskDefinition": ref("TaskDefinition", ""),
-				"DesiredCount":   s.Replicas,
+				"ServiceName": roleName,
+				"Cluster":     s.ClusterName,
+				// Spot: same per-task isolation, roughly a third of the price.
+				// ECS restarts a reclaimed task; fine for a sandbox.
+				"CapacityProviderStrategy": []map[string]any{{"CapacityProvider": "FARGATE_SPOT", "Weight": 1, "Base": 0}},
+				"TaskDefinition":           ref("TaskDefinition", ""),
+				"DesiredCount":             s.Replicas,
 				"DeploymentConfiguration": map[string]any{
 					"MinimumHealthyPercent":    0,
 					"MaximumPercent":           200,
@@ -289,6 +279,69 @@ func Render(s Spec) (string, error) {
 		return "", err
 	}
 	return string(b), nil
+}
+
+// ruleActions is forward, optionally preceded by Google sign-in via Cognito.
+// The ALB handles the whole OAuth dance and passes the user's claims to the
+// app in the x-amzn-oidc-data header.
+func ruleActions(s Spec) []map[string]any {
+	forward := map[string]any{"Type": "forward", "TargetGroupArn": ref("TargetGroup", "")}
+	if !s.RequireAuth {
+		return []map[string]any{forward}
+	}
+	forward["Order"] = 2
+	return []map[string]any{{
+		"Type":  "authenticate-cognito",
+		"Order": 1,
+		"AuthenticateCognitoConfig": map[string]any{
+			"UserPoolArn":              s.CognitoPoolArn,
+			"UserPoolClientId":         s.CognitoClientID,
+			"UserPoolDomain":           s.CognitoDomain,
+			"OnUnauthenticatedRequest": "authenticate",
+			"Scope":                    "openid email profile",
+			"SessionCookieName":        "RunwayAuth",
+			"SessionTimeout":           28800,
+		},
+	}, forward}
+}
+
+// containers renders the app container plus the optional Redis sidecar.
+func containers(s Spec, env, secrets []map[string]string, logGroupName string) []map[string]any {
+	logConf := func(prefix string) map[string]any {
+		return map[string]any{
+			"LogDriver": "awslogs",
+			"Options": map[string]string{
+				"awslogs-group":         logGroupName,
+				"awslogs-region":        s.Region,
+				"awslogs-stream-prefix": prefix,
+			},
+		}
+	}
+	app := map[string]any{
+		"Name":             "app",
+		"Image":            s.ImageURI,
+		"Essential":        true,
+		"PortMappings":     []map[string]any{{"ContainerPort": s.Port, "Protocol": "tcp"}},
+		"Environment":      env,
+		"Secrets":          secrets,
+		"LogConfiguration": logConf("app"),
+		"LinuxParameters":  map[string]any{"InitProcessEnabled": true},
+	}
+	out := []map[string]any{app}
+	if s.HasCache {
+		app["DependsOn"] = []map[string]string{{"ContainerName": "redis", "Condition": "START"}}
+		out = append(out, map[string]any{
+			"Name": "redis",
+			// ECR Public mirror of the official image: no Docker Hub pull limits.
+			"Image":     "public.ecr.aws/docker/library/redis:7-alpine",
+			"Essential": false,
+			"Command":   []string{"redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "200mb", "--maxmemory-policy", "allkeys-lru"},
+			// Task-local only: no port mapping, so nothing outside the task can reach it.
+			"MemoryReservation": 128,
+			"LogConfiguration":  logConf("redis"),
+		})
+	}
+	return out
 }
 
 // ref builds {"Ref": name} or {"Fn::GetAtt": [name, attr]}.

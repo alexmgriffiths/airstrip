@@ -18,7 +18,7 @@ path of least resistance now lands inside the controls instead of around them.
 | Onboarding | GitHub App installed on the `fufild` org. Users pick a repo in the UI; pushes to the default branch deploy automatically. |
 | Builds | Cloud Native Buildpacks in CodeBuild: Heroku's builder for dynamic apps (it installs `node_modules` in place, which Next.js/Turbopack requires), Paketo for static sites (nginx via its web-servers buildpack). A repo `Dockerfile` is honored verbatim. Railpack and Nixpacks were rejected as Railway projects. |
 | Deploy unit | One CloudFormation stack per app, synthesized by the control plane from a fixed template. Delete is one call and drift is visible. |
-| Data | One shared Postgres. An app that asks for a database gets its own `DATABASE` and `ROLE`; the URL is written to SSM. No Redis; a sidecar container can be offered later. |
+| Data | One shared Postgres. An app that asks for a database gets its own `DATABASE` and `ROLE`; the URL is written to SSM. Redis is an opt-in sidecar inside the app's own task (`localhost:6379`, nothing shared, no persistence). |
 | Secrets | Only SSM SecureString under `/runway/sandbox/apps/{app}/*`. The control plane never stores values, only key names and who changed them. Task roles can read only their own prefix. |
 | Auth | Google SSO restricted to the `fufild.com` domain. `member` manages their own apps, `admin` sees everything. |
 | Stack | Go control plane (`api/`), React + Vite UI (`web/`), Go CDK for core infra (`infra/`), CodeBuild spec (`builder/`). |
@@ -52,8 +52,8 @@ read-only to everything else. Publishes its outputs to SSM under
 
 | Stack | Contents |
 |---|---|
-| `runway-sandbox-network` | VPC 10.50.0.0/16, public / private / isolated subnets across 3 AZs, one NAT, gateway endpoint for S3, interface endpoints for ECR, Logs, Secrets Manager, SSM, KMS. |
-| `runway-sandbox-platform` | ECS cluster `runway-sandbox` with Container Insights, Cloud Map namespace `runway-sandbox.local`. |
+| `runway-sandbox-network` | VPC 10.50.0.0/16, public / private / isolated subnets (ALB and RDS require two AZs; subnets are free), one NAT, free S3 gateway endpoint. No interface endpoints: measured traffic was a few MB/day, cents via NAT versus ~$7/AZ/month each. |
+| `runway-sandbox-platform` | ECS cluster `runway-sandbox` with Container Insights and FARGATE/FARGATE_SPOT capacity providers, Cloud Map namespace `runway-sandbox.local`. |
 | `runway-sandbox-cert` | Wildcard ACM certificate, DNS-validated, retained on delete. |
 | `runway-sandbox-edge` | Internet-facing ALB, HTTP→HTTPS redirect, HTTPS listener with the wildcard cert, TLS 1.3 policy, 404 default, access logs to S3. |
 | `runway-sandbox-data` | Postgres 16 `t4g.micro` in isolated subnets, encrypted, 7-day backups, deletion protection. Its security group has no rules of its own; consumers add ingress. |
@@ -147,7 +147,7 @@ One stack named `runway-app-{name}`, owned by the control plane, containing:
 - Task role: `ssm:GetParameters` on `/runway/sandbox/apps/{name}/*` and `kms:Decrypt` on the SSM key. Nothing else.
 - Execution role: ECR pull, CloudWatch logs, and the same SSM read (for `secrets:` injection).
 - Task definition: Fargate, ARM64, `cpu`/`memory` from the app with server-side ceilings (max 1024 / 2048), non-root user expected from the image, read-only root filesystem where the builder allows, `PORT=8080`.
-- Service: desired count from the app (max 2), rolling deploy, circuit breaker with rollback, ECS Exec disabled by default.
+- Service: desired count from the app (max 2), Fargate Spot via capacity provider strategy, rolling deploy, circuit breaker with rollback, ECS Exec disabled by default.
 - Target group with `/` health check (path configurable) and a host-header listener rule on the shared HTTPS listener. Rule priorities are allocated from a counter held by the control plane.
 - Log group `/ecs/runway/{name}` with 14-day retention.
 

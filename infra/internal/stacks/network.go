@@ -55,28 +55,12 @@ func NewNetworkStack(scope constructs.Construct, id string, props *NetworkStackP
 		},
 	})
 
-	// High value endpoints for ECS in private subnets.
+	// Only the free S3 gateway endpoint. Interface endpoints (ECR, Logs, SSM,
+	// Secrets Manager, KMS) were measured at a few MB/day of traffic between
+	// them; through the NAT that is cents, while the endpoints cost ~$7/AZ
+	// each per month. Everything reaches AWS APIs via the NAT instead.
 	vpc.AddGatewayEndpoint(jsii.String("S3Endpoint"), &awsec2.GatewayVpcEndpointOptions{
 		Service: awsec2.GatewayVpcEndpointAwsService_S3(),
-	})
-
-	vpc.AddInterfaceEndpoint(jsii.String("EcrApiEndpoint"), &awsec2.InterfaceVpcEndpointOptions{
-		Service: awsec2.InterfaceVpcEndpointAwsService_ECR(),
-	})
-	vpc.AddInterfaceEndpoint(jsii.String("EcrDkrEndpoint"), &awsec2.InterfaceVpcEndpointOptions{
-		Service: awsec2.InterfaceVpcEndpointAwsService_ECR_DOCKER(),
-	})
-	vpc.AddInterfaceEndpoint(jsii.String("LogsEndpoint"), &awsec2.InterfaceVpcEndpointOptions{
-		Service: awsec2.InterfaceVpcEndpointAwsService_CLOUDWATCH_LOGS(),
-	})
-	vpc.AddInterfaceEndpoint(jsii.String("SecretsEndpoint"), &awsec2.InterfaceVpcEndpointOptions{
-		Service: awsec2.InterfaceVpcEndpointAwsService_SECRETS_MANAGER(),
-	})
-	vpc.AddInterfaceEndpoint(jsii.String("SsmEndpoint"), &awsec2.InterfaceVpcEndpointOptions{
-		Service: awsec2.InterfaceVpcEndpointAwsService_SSM(),
-	})
-	vpc.AddInterfaceEndpoint(jsii.String("KmsEndpoint"), &awsec2.InterfaceVpcEndpointOptions{
-		Service: awsec2.InterfaceVpcEndpointAwsService_KMS(),
 	})
 
 	ssm := outputs.NewCoreSSM(props.Core)

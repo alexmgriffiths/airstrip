@@ -18,6 +18,8 @@ export type Meta = {
   githubOrg: string
   githubAppConfigured: boolean
   githubInstallUrl: string
+  authGating: boolean
+  authRedirectUri: string
 }
 
 export type Repo = {
@@ -95,6 +97,8 @@ export type App = {
   memoryMb: number
   replicas: Replicas
   hasDatabase: boolean
+  hasCache: boolean
+  requireAuth: boolean
   status: AppStatus
   createdAt: string
   updatedAt: string
@@ -115,6 +119,7 @@ export type CreateApp = {
   memoryMb?: number
   replicas?: Replicas
   wantDatabase?: boolean
+  requireAuth?: boolean
 }
 
 export type UpdateApp = Partial<
@@ -130,6 +135,7 @@ export type UpdateApp = Partial<
     | 'cpu'
     | 'memoryMb'
     | 'replicas'
+    | 'requireAuth'
   >
 >
 
