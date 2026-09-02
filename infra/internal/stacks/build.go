@@ -61,18 +61,6 @@ func NewBuildStack(scope constructs.Construct, id string, props *BuildStackProps
 		}},
 	})
 
-	// The Dex broker's image, same rationale: it must exist before the dex
-	// service. CI builds and pushes it (see .github/workflows/deploy.yml).
-	awsecr.NewRepository(stack, jsii.String("DexRepo"), &awsecr.RepositoryProps{
-		RepositoryName:  jsii.String(props.Core.AppName + "/dex"),
-		ImageScanOnPush: jsii.Bool(true),
-		RemovalPolicy:   awscdk.RemovalPolicy_RETAIN,
-		LifecycleRules: &[]*awsecr.LifecycleRule{{
-			Description:   jsii.String("keep last 20 images"),
-			MaxImageCount: jsii.Number(20),
-		}},
-	})
-
 	logGroup := awslogs.NewLogGroup(stack, jsii.String("BuildLogs"), &awslogs.LogGroupProps{
 		LogGroupName:  jsii.String("/codebuild/" + props.Core.AppName + "-" + props.Core.Stage),
 		Retention:     awslogs.RetentionDays_TWO_WEEKS,
