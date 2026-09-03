@@ -354,6 +354,7 @@ func newAppStackRole(stack awscdk.Stack, core config.CoreConfig) awsiam.Role {
 				"s3:CreateBucket", "s3:DeleteBucket", "s3:GetBucket*", "s3:ListBucket",
 				"s3:PutBucketPublicAccessBlock", "s3:PutBucketOwnershipControls", "s3:PutEncryptionConfiguration",
 				"s3:PutLifecycleConfiguration", "s3:PutBucketTagging", "s3:PutBucketVersioning", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy",
+				"s3:PutBucketCORS", "s3:DeleteBucketCors",
 			),
 			Resources: jsii.Strings("arn:aws:s3:::" + core.AppName + "-app-*"),
 		}),
