@@ -362,6 +362,18 @@ func newAppStackRole(stack awscdk.Stack, core config.CoreConfig) awsiam.Role {
 			Actions:   jsii.Strings("ssm:GetParameters", "ssm:GetParameter"),
 			Resources: jsii.Strings(paramArn(stack, ssm.AppsRoot()+"/*")),
 		}),
+		// Scheduled jobs: one EventBridge Scheduler schedule per job, named
+		// after the app so the prefix bounds it. The schedule's own role is
+		// a runway-app-* role covered by the IAM statement above.
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions: jsii.Strings(
+				"scheduler:CreateSchedule", "scheduler:UpdateSchedule", "scheduler:DeleteSchedule", "scheduler:GetSchedule",
+				"scheduler:TagResource", "scheduler:UntagResource", "scheduler:ListTagsForResource",
+			),
+			Resources: jsii.Strings(
+				*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("scheduler"), Resource: jsii.String("schedule"), ResourceName: jsii.String("default/" + core.AppName + "-app-*"), ArnFormat: awscdk.ArnFormat_SLASH_RESOURCE_NAME}),
+			),
+		}),
 	}
 	for _, s := range statements {
 		role.AddToPolicy(s)
@@ -494,6 +506,40 @@ func attachControlPlanePolicies(stack awscdk.Stack, role awsiam.Role, appStackRo
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions:   jsii.Strings("ecs:DescribeServices", "ecs:DescribeTasks", "ecs:ListTasks", "ecs:DescribeTaskDefinition"),
 			Resources: jsii.Strings("*"),
+		}),
+		// Scheduled jobs: "run now" starts one task from an app's own task
+		// definition; the watcher stops one that outlives its limit. Only
+		// app task definitions, only in this cluster, only app roles passed.
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions: jsii.Strings("ecs:RunTask"),
+			Resources: jsii.Strings(
+				*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("ecs"), Resource: jsii.String("task-definition"), ResourceName: jsii.String(core.AppName + "-app-*:*"), ArnFormat: awscdk.ArnFormat_SLASH_RESOURCE_NAME}),
+			),
+			Conditions: &map[string]interface{}{
+				"ArnEquals": map[string]interface{}{"ecs:cluster": *props.Cluster.ClusterArn()},
+			},
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions: jsii.Strings("ecs:StopTask"),
+			Resources: jsii.Strings(
+				*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("ecs"), Resource: jsii.String("task"), ResourceName: jsii.String(*props.Cluster.ClusterName() + "/*"), ArnFormat: awscdk.ArnFormat_SLASH_RESOURCE_NAME}),
+			),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("ecs:TagResource"),
+			Resources: jsii.Strings("*"),
+			Conditions: &map[string]interface{}{
+				"StringEquals": map[string]interface{}{"ecs:CreateAction": "RunTask"},
+			},
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions: jsii.Strings("iam:PassRole"),
+			Resources: jsii.Strings(
+				*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("iam"), Region: jsii.String(""), Resource: jsii.String("role"), ResourceName: jsii.String(core.AppName + "-app-*")}),
+			),
+			Conditions: &map[string]interface{}{
+				"StringEquals": map[string]interface{}{"iam:PassedToService": "ecs-tasks.amazonaws.com"},
+			},
 		}),
 		// Listener rules: read for priority allocation.
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{

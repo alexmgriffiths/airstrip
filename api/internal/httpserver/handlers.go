@@ -3,6 +3,7 @@ package httpserver
 import (
 	"errors"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,6 +94,8 @@ type appJSON struct {
 	CreatedAt        time.Time       `json:"createdAt"`
 	UpdatedAt        time.Time       `json:"updatedAt"`
 	LatestDeployment *deploymentJSON `json:"latestDeployment"`
+	Kind             string          `json:"kind"`
+	Job              *jobJSON        `json:"job,omitempty"`
 	Warning          string          `json:"warning,omitempty"`
 }
 
@@ -103,6 +106,13 @@ func (s *Server) toApp(r *http.Request, a domain.App) appJSON {
 		Framework: a.Framework, Builder: string(a.Builder), BuildCommand: a.BuildCommand, StartCommand: a.StartCommand,
 		OutputDir: a.OutputDir, Port: a.Port, HealthPath: a.HealthPath, CPU: a.CPU, MemoryMB: a.MemoryMB,
 		Replicas: a.Replicas, HasDatabase: a.HasDatabase, HasCache: a.HasCache, RequireAuth: a.RequireAuth, HasStorage: a.HasStorage, StorageRetention: a.StorageRetentionDays, Notify: a.Notify, Status: string(a.Status), CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
+	}
+	j.Kind = string(a.Kind)
+	if j.Kind == "" {
+		j.Kind = string(domain.AppKindWeb)
+	}
+	if a.Job != nil {
+		j.Job = &jobJSON{Name: domain.JobAppRunName, Schedule: a.Job.Schedule, ScheduleExpression: a.Job.ScheduleExpr, ScheduleText: a.Job.ScheduleText, Command: a.StartCommand, TimeoutMinutes: a.Job.TimeoutMinutes, Enabled: a.Job.Enabled}
 	}
 	if a.HasStorage {
 		j.StorageBucket = stacktemplate.BucketName(s.cfg.PlatformName, a.Name, s.cfg.AWSAccountID)
@@ -282,6 +292,10 @@ type createAppBody struct {
 	Replicas     int    `json:"replicas"`
 	WantDatabase bool   `json:"wantDatabase"`
 	RequireAuth  bool   `json:"requireAuth"`
+	// Kind "job": the start command runs on Schedule and exits; no address.
+	Kind           string `json:"kind"`
+	Schedule       string `json:"schedule"`
+	TimeoutMinutes int    `json:"timeoutMinutes"`
 }
 
 func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
@@ -295,6 +309,7 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		Name: strings.TrimSpace(b.Name), RepoID: b.RepoID, RootDir: b.RootDir, Builder: domain.Builder(b.Builder),
 		Framework: b.Framework, BuildCommand: b.BuildCommand, StartCommand: b.StartCommand, OutputDir: b.OutputDir,
 		Port: b.Port, HealthPath: b.HealthPath, CPU: b.CPU, MemoryMB: b.MemoryMB, Replicas: b.Replicas, WantDatabase: b.WantDatabase, RequireAuth: b.RequireAuth,
+		Kind: domain.AppKind(b.Kind), Schedule: b.Schedule, TimeoutMinutes: b.TimeoutMinutes,
 	})
 	if err != nil {
 		if app.ID != "" {
@@ -460,9 +475,25 @@ func (s *Server) handleBuildLogs(w http.ResponseWriter, r *http.Request, app dom
 	writeJSON(w, http.StatusOK, toLogLines(lines))
 }
 
+var taskIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 func (s *Server) handleRuntimeLogs(w http.ResponseWriter, r *http.Request, app domain.App) {
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
+	if task := q.Get("task"); task != "" {
+		// One task's output (a job run), no paging.
+		if !taskIDRe.MatchString(task) {
+			writeError(w, http.StatusBadRequest, "that is not a task id")
+			return
+		}
+		lines, err := s.deploy.TaskLogs(r.Context(), app, task, limit)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, toLogLines(lines))
+		return
+	}
 	var since time.Time
 	if v := q.Get("since"); v != "" {
 		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {

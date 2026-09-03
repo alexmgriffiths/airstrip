@@ -24,18 +24,25 @@ export function AppCard({ app, showOwner }: { app: App; showOwner?: boolean }) {
           <Link to={`/apps/${app.name}`} className="appcard__name appcard__stretch" aria-label={`${app.name}, ${d ? d.status : 'not deployed'}`} onClick={(e) => e.stopPropagation()}>
             {app.name}
           </Link>
-          <a
-            className="appcard__host"
-            href={app.url}
-            target="_blank"
-            rel="noreferrer"
-            onClick={(e) => e.stopPropagation()}
-            title={`Open ${host} in a new tab`}
-          >
-            {host}
-          </a>
+          {app.kind === 'job' ? (
+            <span className="appcard__host" title="Runs on a schedule; no address">
+              {app.job ? (app.job.enabled ? `runs ${app.job.scheduleText}` : `paused · ${app.job.scheduleText}`) : 'scheduled job'}
+            </span>
+          ) : (
+            <a
+              className="appcard__host"
+              href={app.url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              title={`Open ${host} in a new tab`}
+            >
+              {host}
+            </a>
+          )}
         </div>
         <div className="appcard__flags">
+          {app.kind === 'job' && <Chip tone="accent">Job</Chip>}
           {app.requireAuth && <Chip tone="accent">Sign-in</Chip>}
         </div>
       </div>

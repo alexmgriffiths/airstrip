@@ -131,6 +131,8 @@ func main() {
 	go st.RunAuditRetention(ctx, logger, 6*time.Hour)
 	// Record each app's task addresses so egress logs can be attributed later.
 	go eg.TrackLoop(ctx, time.Minute)
+	// Follow scheduled-job tasks to their end and stop any that outlive their limit.
+	go dep.WatchJobs(ctx, 30*time.Second)
 
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,

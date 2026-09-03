@@ -90,3 +90,42 @@
 .newapp__advanced > div {
   margin-top: 14px;
 }
+
+.newapp__kinds {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.newapp__kind {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+.newapp__kind:hover {
+  border-color: var(--ink-3);
+}
+.newapp__kind:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.newapp__kind.is-on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: var(--accent-soft);
+}
+.newapp__kind-name {
+  font-weight: 600;
+  font-size: 14px;
+}
+.newapp__kind-desc {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}

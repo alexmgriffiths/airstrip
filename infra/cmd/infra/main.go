@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/jsii-runtime-go"
@@ -58,6 +60,26 @@ func main() {
 		StackProps: stackProps(),
 		Core:       core,
 		Vpc:        net.Vpc,
+	})
+
+	// One cost alarm for the whole account. BUDGET_EMAILS is a comma list;
+	// BUDGET_MONTHLY_USD defaults to a line that fits the platform floor plus
+	// a couple of dozen apps.
+	budget := 250.0
+	if v, err := strconv.ParseFloat(os.Getenv("BUDGET_MONTHLY_USD"), 64); err == nil && v > 0 {
+		budget = v
+	}
+	var emails []string
+	for _, e := range strings.Split(os.Getenv("BUDGET_EMAILS"), ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			emails = append(emails, e)
+		}
+	}
+	_ = stacks.NewBillingStack(app, core.StackName("billing"), &stacks.BillingStackProps{
+		StackProps: stackProps(),
+		Core:       core,
+		MonthlyUSD: budget,
+		Emails:     emails,
 	})
 
 	_ = stacks.NewOidcStack(app, core.StackName("oidc"), &stacks.OidcStackProps{

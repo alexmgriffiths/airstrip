@@ -38,6 +38,10 @@ const named: Record<string, string> = {
   'env.delete': 'removed a variable',
   'deployment.trigger': 'started a deployment',
   'deployment.rollback': 'rolled back',
+  'job.create': 'added a scheduled job',
+  'job.update': 'changed a scheduled job',
+  'job.delete': 'removed a scheduled job',
+  'job.run': 'ran a job by hand',
 }
 
 /** Action names read as sentences: "db.write" becomes "ran a write query". */

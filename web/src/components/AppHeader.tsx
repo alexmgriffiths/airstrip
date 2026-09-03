@@ -1,22 +1,45 @@
-import type { App } from '../api/types'
+import type { App, CronJobInput, CronRun } from '../api/types'
 import { relativeTime } from '../lib/time'
 import { CopyButton } from '../ui/Actions/CopyButton'
 import { Button } from '../ui/Button/Button'
+import { Chip } from '../ui/Chip/Chip'
 import { BranchLink, CommitLink, RepoLink } from '../ui/GitHubLink/GitHubLink'
 import { DeployStepper } from '../ui/DeployStepper/DeployStepper'
 import { Notice } from '../ui/Feedback/Feedback'
 import { FrameworkGlyph } from '../ui/Identity/Identity'
 import { isInProgress, Status } from '../ui/Status/Status'
+import { runLabel, runTone } from './RunsTable'
+import { ScheduleEditor } from './ScheduleEditor'
 import './AppHeader.css'
 
 /**
  * The white band at the top of an app page: name, address, status, and the
- * labelled stepper while a deployment is in flight or has just failed.
+ * labelled stepper while a deployment is in flight or has just failed. A
+ * job app has no address: the schedule sits where the address would, and is
+ * editable in place, next to the last run and a Run now button.
  */
-export function AppHeader({ app, onDeploy, deploying }: { app: App; onDeploy?: () => void; deploying?: boolean }) {
+export function AppHeader({
+  app,
+  onDeploy,
+  deploying,
+  lastRun,
+  onRunNow,
+  running,
+  onSaveSchedule,
+}: {
+  app: App
+  onDeploy?: () => void
+  deploying?: boolean
+  /** Job apps: the most recent run, for the header chip. */
+  lastRun?: CronRun | null
+  onRunNow?: () => void
+  running?: boolean
+  onSaveSchedule?: (patch: CronJobInput) => Promise<void>
+}) {
   const d = app.latestDeployment
   const host = app.url.replace(/^https?:\/\//, '')
   const showStepper = d && (isInProgress(d) || d.status === 'failed')
+  const isJob = app.kind === 'job'
   return (
     <div className="apphead">
       <div className="apphead__inner">
@@ -24,7 +47,14 @@ export function AppHeader({ app, onDeploy, deploying }: { app: App; onDeploy?: (
           <div className="apphead__id">
             <FrameworkGlyph framework={app.framework} />
             <div className="apphead__text">
-              <h1 className="apphead__name">{app.name}</h1>
+              <h1 className="apphead__name">
+                {app.name}
+                {isJob && (
+                  <span className="apphead__kind">
+                    <Chip tone="accent">Scheduled job</Chip>
+                  </span>
+                )}
+              </h1>
               <div className="apphead__source">
                 <RepoLink repo={app.repoFullName} />
                 <span className="dim">·</span>
@@ -39,15 +69,28 @@ export function AppHeader({ app, onDeploy, deploying }: { app: App; onDeploy?: (
             </div>
           </div>
           <div className="apphead__actions">
-            <span className="apphead__url">
-              <a href={app.url} target="_blank" rel="noreferrer" className="truncate">
-                {host}
-              </a>
-              <CopyButton text={app.url} />
-            </span>
-            <Button href={app.url} target="_blank" rel="noreferrer">
-              Open ↗
-            </Button>
+            {isJob ? (
+              <>
+                {onSaveSchedule ? <ScheduleEditor app={app} onSave={onSaveSchedule} disabled={app.status === 'deleting'} /> : <span className="apphead__sched">{app.job ? `runs ${app.job.scheduleText}` : ''}</span>}
+                {onRunNow && (
+                  <Button onClick={onRunNow} loading={running} disabled={app.status === 'deleting' || !d || d.status !== 'live'}>
+                    Run now
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="apphead__url">
+                  <a href={app.url} target="_blank" rel="noreferrer" className="truncate">
+                    {host}
+                  </a>
+                  <CopyButton text={app.url} />
+                </span>
+                <Button href={app.url} target="_blank" rel="noreferrer">
+                  Open ↗
+                </Button>
+              </>
+            )}
             {onDeploy && (
               <Button variant="primary" onClick={onDeploy} loading={deploying} disabled={app.status === 'deleting'}>
                 Deploy now
@@ -63,6 +106,20 @@ export function AppHeader({ app, onDeploy, deploying }: { app: App; onDeploy?: (
               #{d.number} · <CommitLink repo={app.repoFullName} sha={d.commitSha} /> · {relativeTime(d.finishedAt ?? d.startedAt)}
             </span>
           )}
+          {isJob && lastRun !== undefined && (
+            <span className="row small" style={{ gap: 6 }}>
+              <span className="dim">·</span>
+              {lastRun ? (
+                <>
+                  <span className="dim">last run</span>
+                  <Chip tone={runTone[lastRun.status]}>{runLabel[lastRun.status]}</Chip>
+                  <span className="dim">{relativeTime(lastRun.startedAt)}</span>
+                </>
+              ) : (
+                <span className="dim">not run yet</span>
+              )}
+            </span>
+          )}
           {showStepper && (
             <div className="apphead__stepper">
               <DeployStepper deployment={d} />
@@ -70,7 +127,7 @@ export function AppHeader({ app, onDeploy, deploying }: { app: App; onDeploy?: (
           )}
         </div>
 
-        {app.status === 'deleting' && <Notice tone="warn">This app is being deleted. Its address will stop working shortly.</Notice>}
+        {app.status === 'deleting' && <Notice tone="warn">This app is being deleted. {isJob ? 'It will not run again.' : 'Its address will stop working shortly.'}</Notice>}
       </div>
     </div>
   )

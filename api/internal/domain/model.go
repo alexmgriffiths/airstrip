@@ -68,6 +68,9 @@ type App struct {
 	StorageRetentionDays int  // objects expire after this many days; 0 = keep forever
 	Notify               bool // deployment events go to the sandbox Slack channel
 
+	Kind AppKind      // web (always on, has an address) or job (runs on a schedule)
+	Job  *JobSchedule // the schedule, for job apps
+
 	Status    AppStatus
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -87,6 +90,27 @@ func (b Builder) Valid() bool {
 		return true
 	}
 	return false
+}
+
+// AppKind is what an app is: a website that is always on, or a job whose
+// start command runs on a schedule and exits.
+type AppKind string
+
+const (
+	AppKindWeb AppKind = "web"
+	AppKindJob AppKind = "job"
+)
+
+// JobAppRunName is the reserved job name that holds a job app's schedule.
+const JobAppRunName = "run"
+
+// JobSchedule is a job app's schedule, read alongside the app.
+type JobSchedule struct {
+	Schedule       string
+	ScheduleExpr   string
+	ScheduleText   string
+	TimeoutMinutes int
+	Enabled        bool
 }
 
 type AppStatus string
@@ -320,4 +344,56 @@ func ValidPort(p int) error {
 		return fmt.Errorf("port must be between %d and %d", MinPort, MaxPort)
 	}
 	return nil
+}
+
+// --- scheduled jobs ----------------------------------------------------------
+
+// CronJob runs a command inside the app's own image on a schedule, as a
+// one-off task: same image, same variables, same database, nothing shared
+// with the running service. Railway's cron model, in ECS terms.
+type CronJob struct {
+	ID             string
+	AppID          string
+	Name           string // slug, unique per app; part of the schedule name
+	Schedule       string // what the user typed
+	ScheduleExpr   string // EventBridge form: cron(...) or rate(...)
+	ScheduleText   string // "every weekday at 09:00 UTC"
+	Command        string // run inside the app container
+	TimeoutMinutes int    // the control plane stops a run that outlives this
+	Enabled        bool
+	CreatedBy      string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+type CronRunStatus string
+
+const (
+	CronRunRunning   CronRunStatus = "running"
+	CronRunSucceeded CronRunStatus = "succeeded"
+	CronRunFailed    CronRunStatus = "failed"
+	CronRunTimedOut  CronRunStatus = "timed_out"
+	CronRunStopped   CronRunStatus = "stopped" // stopped by ECS for a reason other than exit or timeout
+)
+
+// CronRun is one execution of a job: an ECS task the watcher follows to its end.
+type CronRun struct {
+	TaskARN     string
+	AppID       string
+	JobName     string
+	Trigger     string // "schedule" or "manual"
+	TriggeredBy string // email for manual runs, "scheduler" otherwise
+	Status      CronRunStatus
+	ExitCode    *int
+	Reason      string
+	StartedAt   time.Time
+	StoppedAt   *time.Time
+}
+
+// TaskID is the last segment of the task ARN: what the log stream is named after.
+func (r CronRun) TaskID() string {
+	if i := strings.LastIndex(r.TaskARN, "/"); i >= 0 {
+		return r.TaskARN[i+1:]
+	}
+	return r.TaskARN
 }

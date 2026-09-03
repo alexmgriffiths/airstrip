@@ -19,6 +19,7 @@ no Redis, no per-tenant placeholders, plus four new stacks (`oidc`,
 | `runway-sandbox-cert` | Wildcard ACM certificate for `sandbox.fufild.com` + `*.sandbox.fufild.com`, DNS-validated, retained on delete. Free. |
 | `runway-sandbox-edge` | Internet-facing ALB (deletion-protected), HTTP→HTTPS, HTTPS listener with the imported `*.sandbox.fufild.com` cert, 404 default, access logs kept 90 days |
 | `runway-sandbox-data` | Postgres 16 `t4g.micro`, Multi-AZ, isolated subnets, encrypted, TLS required (`rds.force_ssl`), 14-day backups, final snapshot on delete, deletion protection, Postgres log to CloudWatch (30 days). SG has no ingress of its own |
+| `runway-sandbox-billing` | Monthly cost budget + SNS topic `runway-sandbox-billing`; alerts at 50%, 80%, forecast 100%, actual 100%. Emails from `BUDGET_EMAILS` are subscribed (each must click the confirmation mail once) |
 | `runway-sandbox-bastion` | AL2023 `t4g.micro`, SSM Session Manager only, developer IAM group for DB tunnels |
 | `runway-sandbox-oidc` | GitHub OIDC provider and `GitHubActions-runway-sandbox` role for this repo's CI |
 | `runway-sandbox-build` | CodeBuild project running `builder/buildspec.yml`, its role (push to `runway/*` ECR, read build tokens), log group, and the `runway/control-plane` ECR repo |
@@ -80,6 +81,8 @@ Then:
 | `GITHUB_ORG` / `GITHUB_REPO` | `fufild` / `runway` | OIDC trust for CI |
 | `ALLOWED_EMAIL_DOMAIN` | `fufild.com` | Google SSO restriction |
 | `BUILDSPEC_PATH` | `../builder/buildspec.yml` | Inlined into the CodeBuild project |
+| `BUDGET_MONTHLY_USD` | `250` | Monthly cost budget line (billing stack) |
+| `BUDGET_EMAILS` | none | Comma-separated addresses subscribed to budget alerts; set as the `BUDGET_EMAILS` repository variable for CI |
 
 ## Cost floor
 

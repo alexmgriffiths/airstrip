@@ -1,0 +1,28 @@
+.popover {
+  position: relative;
+  display: inline-flex;
+}
+.popover__panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 20;
+  min-width: 360px;
+  max-width: min(92vw, 520px);
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow), 0 12px 32px -12px rgba(18, 21, 28, 0.35);
+}
+.popover__panel--start {
+  left: 0;
+}
+.popover__panel--end {
+  right: 0;
+}
+@media (max-width: 600px) {
+  .popover__panel {
+    min-width: 0;
+    width: 88vw;
+  }
+}

@@ -91,3 +91,12 @@
     min-width: 0;
   }
 }
+
+.apphead__kind {
+  margin-left: 10px;
+  vertical-align: middle;
+}
+.apphead__sched {
+  font-size: 13.5px;
+  color: var(--ink-2);
+}

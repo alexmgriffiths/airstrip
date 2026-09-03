@@ -3,6 +3,9 @@ import type {
   App,
   AuditEvent,
   CreateApp,
+  CronJob,
+  CronJobInput,
+  CronRun,
   DbResult,
   DbRowsPage,
   DbTable,
@@ -88,8 +91,8 @@ export const api = {
   rollback: (name: string, n: number) =>
     request<Deployment>('POST', `/api/v1/apps/${enc(name)}/deployments/${n}/rollback`),
   buildLogs: (name: string, n: number) => request<LogLines>('GET', `/api/v1/apps/${enc(name)}/deployments/${n}/logs`),
-  logs: (name: string, since?: string | null, limit = 200) =>
-    request<LogLines>('GET', `/api/v1/apps/${enc(name)}/logs${q({ limit, since })}`),
+  logs: (name: string, since?: string | null, limit = 200, task?: string | null) =>
+    request<LogLines>('GET', `/api/v1/apps/${enc(name)}/logs${q({ limit, since, task })}`),
 
   env: (name: string) => request<EnvVar[]>('GET', `/api/v1/apps/${enc(name)}/env`),
   setEnv: (name: string, vars: Record<string, string>) =>
@@ -103,6 +106,12 @@ export const api = {
   disableStorage: (name: string) => request<App>('DELETE', `/api/v1/apps/${enc(name)}/storage`),
   enableCache: (name: string) => request<App>('POST', `/api/v1/apps/${enc(name)}/cache`),
   disableCache: (name: string) => request<App>('DELETE', `/api/v1/apps/${enc(name)}/cache`),
+  jobs: (name: string) => request<CronJob[]>('GET', `/api/v1/apps/${enc(name)}/jobs`),
+  createJob: (name: string, body: CronJobInput) => request<CronJob>('POST', `/api/v1/apps/${enc(name)}/jobs`, body),
+  updateJob: (name: string, job: string, body: CronJobInput) => request<CronJob>('PATCH', `/api/v1/apps/${enc(name)}/jobs/${enc(job)}`, body),
+  deleteJob: (name: string, job: string) => request<void>('DELETE', `/api/v1/apps/${enc(name)}/jobs/${enc(job)}`),
+  runJob: (name: string, job: string) => request<CronRun>('POST', `/api/v1/apps/${enc(name)}/jobs/${enc(job)}/run`),
+  jobRuns: (name: string, limit = 50) => request<CronRun[]>('GET', `/api/v1/apps/${enc(name)}/jobs/runs${q({ limit })}`),
   appAudit: (name: string) => request<AuditEvent[]>('GET', `/api/v1/apps/${enc(name)}/audit`),
   metrics: (name: string, range: MetricRangeName) => request<MetricsResult>('GET', `/api/v1/apps/${enc(name)}/metrics${q({ range })}`),
   egress: (name: string, range: MetricRangeName) => request<EgressResult>('GET', `/api/v1/apps/${enc(name)}/egress${q({ range })}`),

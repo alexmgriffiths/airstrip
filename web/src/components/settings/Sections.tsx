@@ -104,12 +104,13 @@ export function BuildSection({ app, onSave }: { app: App; onSave: SaveApp }) {
               <Input id="b-out" mono value={f.form.outputDir} placeholder="dist" onChange={(e) => f.set('outputDir', e.target.value)} />
             </Field>
           ) : (
-            <Field label="Start command" htmlFor="b-start" hint="Must listen on the port below.">
-              <Input id="b-start" mono value={f.form.startCommand} placeholder="npm start" onChange={(e) => f.set('startCommand', e.target.value)} />
+            <Field label={app.kind === 'job' ? 'Command' : 'Start command'} htmlFor="b-start" hint={app.kind === 'job' ? 'Runs on the schedule, then exits. Empty runs the image as built.' : 'Must listen on the port below.'}>
+              <Input id="b-start" mono value={f.form.startCommand} placeholder={app.kind === 'job' ? 'python sync.py' : 'npm start'} onChange={(e) => f.set('startCommand', e.target.value)} />
             </Field>
           )}
         </div>
       )}
+      {app.kind !== 'job' && (
       <Field label="Port" htmlFor="b-port" hint={f.form.builder === 'dockerfile' ? 'What the container listens on.' : 'Always 8080 for buildpacks.'}>
         <Input
           id="b-port"
@@ -123,6 +124,7 @@ export function BuildSection({ app, onSave }: { app: App; onSave: SaveApp }) {
           style={{ maxWidth: 160 }}
         />
       </Field>
+      )}
     </SettingsCard>
   )
 }
@@ -179,7 +181,7 @@ export function SizeSection({ app, onSave }: { app: App; onSave: SaveApp }) {
     <SettingsCard
       id="size"
       title="Size and scale"
-      description="Defaults are enough for most internal tools. Ceilings are 1 vCPU, 2 GB and 2 instances."
+      description={app.kind === 'job' ? 'What each run gets. Ceilings are 1 vCPU and 2 GB.' : 'Defaults are enough for most internal tools. Ceilings are 1 vCPU, 2 GB and 2 instances.'}
       note="Applies on the next deployment."
       dirty={f.dirty}
       saving={saving}
@@ -208,6 +210,7 @@ export function SizeSection({ app, onSave }: { app: App; onSave: SaveApp }) {
             <option value={2048}>2 GB</option>
           </Select>
         </Field>
+        {app.kind !== 'job' && (
         <Field label="Instances" htmlFor="s-rep" hint="0 pauses the app without deleting it. 2 gives zero-downtime restarts.">
           <Select id="s-rep" value={f.form.replicas} onChange={(e) => f.set('replicas', Number(e.target.value) as Replicas)}>
             <option value={0}>0 (paused)</option>
@@ -215,6 +218,7 @@ export function SizeSection({ app, onSave }: { app: App; onSave: SaveApp }) {
             <option value={2}>2</option>
           </Select>
         </Field>
+        )}
       </div>
     </SettingsCard>
   )

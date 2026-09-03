@@ -102,6 +102,8 @@ type App = {
   hasStorage: boolean;       // private S3 bucket; S3_BUCKET and S3_REGION injected
   storageRetentionDays: number; // 30 | 90 | 365 | 0 (forever)
   storageBucket?: string;
+  kind: "web" | "job";       // job: no address; the start command runs on a schedule and exits
+  job?: CronJob;             // job apps only: the schedule, as the reserved job "run"
   status: "new" | "active" | "deleting";
   createdAt: string;
   updatedAt: string;
@@ -150,6 +152,54 @@ type Deployment = {
 | DELETE | `/api/v1/apps/{name}/cache` | Removes it and redeploys → `App`. |
 | GET | `/api/v1/apps/{name}/audit` | `AuditEvent[]`, newest first. |
 | POST | `/api/v1/apps/{name}/cache/flush` | Empties Redis by restarting the app with the same image → `202 Deployment`. `409` without Redis. |
+
+### Jobs
+
+Two kinds of app. A **web** app is always on behind the shared ALB. A **job**
+app (`kind: "job"`) has no address and no always-on task: its start command
+(or the image's default) runs on a schedule and exits. Its schedule is the
+reserved job `run`, edited through the job routes below (`PATCH .../jobs/run`);
+it cannot be deleted, only paused. A web app can carry extra jobs as well.
+
+A job runs a command inside the app's own image on a schedule, as a one-off
+ECS task started by EventBridge Scheduler: same image, variables, database
+and roles as the service, nothing shared with it. Schedules are rendered into
+the app's stack, so a change redeploys the app with its live image (no
+rebuild). The control plane records every run and stops one that outlives
+its time limit.
+
+```ts
+type CronJob = {
+  name: string;              // lowercase, digits, dashes, up to 20 chars; unique per app
+  schedule: string;          // as typed: "every 15 minutes", "0 9 * * 1-5", rate(...) or cron(...)
+  scheduleExpression: string;// EventBridge form, e.g. "cron(0 9 ? * MON-FRI *)"
+  scheduleText: string;      // "every weekday at 09:00 UTC"
+  command: string;           // run with sh -c in buildpack images; split into argv for Dockerfile images
+  timeoutMinutes: number;    // 1..360, default 60
+  enabled: boolean;
+  createdBy: string; createdAt: string; updatedAt: string;
+};
+type CronRun = {
+  taskId: string;            // ECS task id; its output is GET .../logs?task={taskId}
+  job: string;
+  trigger: "schedule" | "manual";
+  triggeredBy: string;       // email for manual runs, "scheduler" otherwise
+  status: "running" | "succeeded" | "failed" | "timed_out" | "stopped";
+  exitCode: number | null;
+  reason: string;
+  startedAt: string; stoppedAt: string | null;
+};
+```
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/apps/{name}/jobs` | `CronJob[]` |
+| POST | `/api/v1/apps/{name}/jobs` | `{ name, schedule, command, timeoutMinutes? }` → `201 CronJob`. Up to 10 per app. Shortest interval is every 5 minutes. `400` with a plain-English reason for a bad name, schedule or command. |
+| PATCH | `/api/v1/apps/{name}/jobs/{job}` | Any subset of `schedule, command, timeoutMinutes, enabled` → `CronJob`. |
+| DELETE | `/api/v1/apps/{name}/jobs/{job}` | `204`. Past runs stay. |
+| POST | `/api/v1/apps/{name}/jobs/{job}/run` | Starts one run now → `202 CronRun`. `400` before the first deployment. |
+| GET | `/api/v1/apps/{name}/jobs/runs?limit=50` | `CronRun[]`, newest first, kept 30 days. |
+| GET | `/api/v1/apps/{name}/logs?task={taskId}` | `LogLines`: everything one task wrote, oldest first. |
 
 ### Metrics and notifications
 
@@ -226,7 +276,10 @@ type CreateApp = {
   memoryMb?: number;
   replicas?: 0 | 1 | 2;
   wantDatabase?: boolean;
-  requireAuth?: boolean;     // 503 if meta.authGating is false
+  requireAuth?: boolean;     // 503 if meta.authGating is false; ignored for job apps
+  kind?: "web" | "job";     // default web
+  schedule?: string;         // required for job: "every 15 minutes", "0 9 * * 1-5", rate(...) or cron(...)
+  timeoutMinutes?: number;   // job apps: default 60, max 360
 };
 
 type EnvVar = { key: string; updatedBy: string; updatedAt: string };

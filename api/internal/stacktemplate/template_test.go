@@ -2,6 +2,8 @@ package stacktemplate
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -159,5 +161,78 @@ func TestValidate(t *testing.T) {
 	err := Validate(s)
 	if err == nil || !strings.Contains(err.Error(), "ImageURI") || !strings.Contains(err.Error(), "RulePriority") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestJobs(t *testing.T) {
+	s := spec()
+	s.Jobs = []Job{
+		{Name: "nightly-report", Schedule: "cron(0 2 * * ? *)", Command: []string{"sh", "-c", "npm run report"}, Enabled: true},
+		{Name: "sweep", Schedule: "rate(15 minutes)", Command: []string{"/app/sweep"}, Enabled: false},
+	}
+	out, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"AWS::Scheduler::Schedule"`, `"JobNightlyReport"`, `"JobSweep"`, `"runway-app-demo-nightly-report"`,
+		`"cron(0 2 * * ? *)"`, `"State": "DISABLED"`, `"Group": "job:sweep"`, `runway-app-demo-scheduler`,
+		`\"command\":[\"sh\",\"-c\",\"npm run report\"]`, `"scheduler.amazonaws.com"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %s", want)
+		}
+	}
+	if strings.Contains(spec_plain(), "AWS::Scheduler::Schedule") {
+		t.Fatal("no schedules by default")
+	}
+	if got := logicalID("a-1b--c"); got != "A1BC" {
+		t.Fatalf("logicalID: %s", got)
+	}
+}
+
+func TestHeadless(t *testing.T) {
+	s := spec()
+	s.Headless = true
+	s.Jobs = []Job{{Name: "run", Schedule: "rate(1 hour)", Enabled: true}}
+	out, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, absent := range []string{`"TargetGroup"`, `"ListenerRule"`, `"LoadBalancers"`, `"Input"`, `"Url"`, `SourceSecurityGroupId`} {
+		if strings.Contains(out, absent) {
+			t.Fatalf("headless template must not contain %s", absent)
+		}
+	}
+	for _, want := range []string{`"DesiredCount": 0`, `"AWS::Scheduler::Schedule"`, `"Group": "job:run"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %s", want)
+		}
+	}
+}
+
+// TestWriteForLint dumps representative templates to CFN_LINT_OUT so cfn-lint
+// can check the resource property schemas the unit tests cannot.
+func TestWriteForLint(t *testing.T) {
+	dir := os.Getenv("CFN_LINT_OUT")
+	if dir == "" {
+		t.Skip("CFN_LINT_OUT not set")
+	}
+	full := spec()
+	full.HasDatabase, full.HasCache, full.HasStorage, full.StorageRetention, full.RequireAuth = true, true, true, 90, true
+	full.OIDCIssuer, full.OIDCClientID, full.OIDCClientSecretArn = "https://dex.sandbox.fufild.com", "runway-apps", "arn:aws:secretsmanager:us-east-1:123456789012:secret:runway/dex-abc"
+	full.ConsoleOrigin = "https://runway.sandbox.fufild.com"
+	full.Jobs = []Job{{Name: "nightly-report", Schedule: "cron(0 2 * * ? *)", Command: []string{"sh", "-c", "npm run report"}, Enabled: true}}
+	headless := spec()
+	headless.Headless = true
+	headless.Jobs = []Job{{Name: "run", Schedule: "rate(1 hour)", Enabled: false}}
+	for name, s := range map[string]Spec{"web-everything": full, "job-app": headless, "plain": spec()} {
+		out, err := Render(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(out), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

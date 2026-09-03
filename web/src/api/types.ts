@@ -103,6 +103,9 @@ export type App = {
   storageRetentionDays: number
   storageBucket?: string
   notify: boolean
+  kind: 'web' | 'job'
+  /** Job apps only: the schedule, kept as the reserved job "run". */
+  job?: CronJob
   status: AppStatus
   createdAt: string
   updatedAt: string
@@ -124,6 +127,9 @@ export type CreateApp = {
   replicas?: Replicas
   wantDatabase?: boolean
   requireAuth?: boolean
+  kind?: 'web' | 'job'
+  schedule?: string
+  timeoutMinutes?: number
 }
 
 export type UpdateApp = Partial<
@@ -202,5 +208,30 @@ export type EgressResult = {
   taskIps: string[]
   hosts: EgressHost[]
   connections: EgressConnection[]
+}
+export type CronJob = {
+  name: string
+  schedule: string // as typed: "every 15 minutes", "0 9 * * 1-5", rate(...) or cron(...)
+  scheduleExpression: string // EventBridge form
+  scheduleText: string // "every weekday at 09:00 UTC"
+  command: string
+  timeoutMinutes: number
+  enabled: boolean
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+export type CronJobInput = { name?: string; schedule?: string; command?: string; timeoutMinutes?: number; enabled?: boolean }
+export type CronRunStatus = 'running' | 'succeeded' | 'failed' | 'timed_out' | 'stopped'
+export type CronRun = {
+  taskId: string
+  job: string
+  trigger: 'schedule' | 'manual'
+  triggeredBy: string
+  status: CronRunStatus
+  exitCode: number | null
+  reason: string
+  startedAt: string
+  stoppedAt: string | null
 }
 export type NotificationsStatus = { slackConfigured: boolean }

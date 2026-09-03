@@ -17,6 +17,7 @@ export const Building: Story = { args: { app: fx.echoBuilding } }
 export const Failed: Story = { args: { app: fx.echoFailed } }
 export const NotDeployed: Story = { args: { app: { ...fx.hello, latestDeployment: null } } }
 export const AdminSeesOwner: Story = { args: { app: fx.hello, showOwner: true } }
+export const JobApp: Story = { args: { app: fx.salesSync } }
 
 export const Grid: Story = {
   render: () => (

@@ -24,7 +24,9 @@ path of least resistance now lands inside the controls instead of around them.
 | Auth | Google SSO restricted to the `fufild.com` domain. `member` manages their own apps, `admin` sees everything. |
 | App sign-in | An app can require a `fufild.com` Google sign-in before the ALB forwards to it (an `authenticate-oidc` listener action). The identity broker is self-hosted [Dex](https://dexidp.io), which federates to Google: Google registers exactly one redirect URI (Dex's `/callback`), and the control plane keeps Dex's single `runway-apps` OAuth client in sync with the app callbacks over Dex's gRPC API, so gating any app stays one-click. |
 | Stack | Go control plane (`api/`), React + Vite UI with Storybook (`web/`), Go CDK for core infra (`infra/`), CodeBuild spec (`builder/`). |
-| Out of scope for v1 | Per-branch preview URLs, custom domains, autoscaling, cron jobs, multiple stages. |
+| App kinds | Chosen in the wizard: a **website** (always on, gets an address) or a **scheduled job** (no address, no always-on task; its start command runs on a schedule and exits, the way a Railway service with a cron schedule does). A job app's schedule lives in the header and is edited there; it gets a Runs tab instead of Metrics. |
+| Jobs | A command run inside the app's own image on a schedule, as a one-off task (EventBridge Scheduler → `ecs:RunTask` from the app's task definition, rendered into the app's stack). Same image, variables, database and roles as the service; nothing shared. The control plane records runs and stops one that outlives its limit. |
+| Out of scope for v1 | Per-branch preview URLs, custom domains, autoscaling, multiple stages. |
 
 ## Components
 
@@ -59,6 +61,7 @@ read-only to everything else. Publishes its outputs to SSM under
 | `runway-sandbox-cert` | Wildcard ACM certificate, DNS-validated, retained on delete. |
 | `runway-sandbox-edge` | Internet-facing ALB with deletion protection, HTTP→HTTPS redirect, HTTPS listener with the wildcard cert, TLS 1.3 policy, 404 default, access logs to S3 for 90 days. |
 | `runway-sandbox-data` | Postgres 16 `t4g.micro`, Multi-AZ, in isolated subnets, encrypted, TLS required by the server, 14-day backups, final snapshot on delete, deletion protection, Postgres log exported to CloudWatch. Its security group has no rules of its own; consumers add ingress. |
+| `runway-sandbox-billing` | The account's one cost alarm: a monthly budget (`BUDGET_MONTHLY_USD`, default 250) notifying an SNS topic at 50% and 80% of the line, when the forecast crosses it, and when actual spend does; `BUDGET_EMAILS` subscribe to the topic. |
 | `runway-sandbox-bastion` | `t4g.micro` AL2023 reachable only through SSM Session Manager, plus an IAM group for developers who need a DB tunnel. |
 | `runway-sandbox-oidc` | GitHub OIDC provider and `GitHubActions-runway-sandbox` role, trusted only by this repository's `main` branch. Used by `.github/workflows/deploy.yml`. |
 | `runway-sandbox-build` | One CodeBuild project (privileged, medium) with `builder/buildspec.yml` inlined at synth time, a role that can push to `runway/*` in ECR and read build tokens under `/runway/sandbox/build/tokens/*`, a two-week log group, and the `runway/control-plane` ECR repo (here so the image can be pushed before the service exists). |
@@ -83,17 +86,25 @@ Stdlib-only HTTP server. Packages:
 | `awsx` | Thin interfaces over SSM, CodeBuild, CloudFormation, ECR, CloudWatch Logs and Secrets Manager, so `deploy` is testable with fakes. |
 | `stacktemplate` | Pure function from `Spec` to the per-app CloudFormation JSON. Deterministic, so an unchanged template means "restart only". |
 | `provision` | Per-app `DATABASE` + `ROLE` on the shared Postgres, URL returned for SSM. |
+| `schedule` | Turns "every 15 minutes" or a five-field cron line into an EventBridge expression and a sentence. |
 | `egress` | Records each app's task addresses once a minute and builds the Egress tab: two Logs Insights queries (DNS query log, VPC flow log) joined on those addresses. |
 | `deploy` | The state machine. `Service` methods are the commands (create, trigger, env, database, delete); `Run` is the worker that polls CodeBuild and CloudFormation every 10 s and advances each deployment one step. Resumable from the database after a restart. |
 
-The deploy worker is covered by `internal/deploy/worker_test.go` with in-memory fakes: happy path, scan failure, rollback, push filtering, env-change redeploy, and full deletion.
+The deploy worker is covered by `internal/deploy/worker_test.go` with in-memory fakes: happy path, scan failure, rollback, push filtering, env-change redeploy, full deletion, and a headless job-app deploy. `internal/store/store_integration_test.go` runs every migration and the app/job/run/audit queries against a real Postgres when `RUNWAY_TEST_DATABASE_URL` is set:
+
+```bash
+docker run -d --name runway-test-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=runway -p 55432:5432 postgres:16
+RUNWAY_TEST_DATABASE_URL='postgres://postgres:test@localhost:55432/runway?sslmode=disable' go test ./internal/store/ -run Integration -v
+```
+
+The per-app CloudFormation templates can be checked against the resource schemas with cfn-lint: `CFN_LINT_OUT=/tmp/cfn go test ./internal/stacktemplate/ -run TestWriteForLint` writes three representative templates there (the fake `vpc-1` / `subnet-a` ids trip the id-pattern rules; everything else must be clean).
 
 ### `web/` — UI (React + Vite + TypeScript)
 
 Single-page app served by the control plane from `STATIC_DIR` with SPA
 fallback. Screens: sign in, apps board (card grid), new-app wizard (pick repo
 → configure from the detected plan → confirm → create), app detail with
-Overview / Deployments / Logs / Settings tabs (variables and add-ons are
+Overview / Deployments / Logs / Jobs / Settings tabs (a job app gets Runs instead of Jobs and Metrics) (variables and add-ons are
 settings sections) plus Database and Storage tabs while those add-ons are
 attached, and an admin page (allowlist, users, audit). The Database tab
 connects with the app's own Postgres role and offers an audited SQL console;
@@ -171,6 +182,8 @@ One stack named `runway-app-{name}`, owned by the control plane, containing:
 - Service: desired count from the app (max 2), Fargate Spot via capacity provider strategy, rolling deploy, circuit breaker with rollback, ECS Exec disabled by default.
 - Target group with `/` health check (path configurable) and a host-header listener rule on the shared HTTPS listener. Rule priorities are allocated from a counter held by the control plane. When the app requires sign-in, the rule gets an `authenticate-oidc` action in front of the forward, pointed at Dex; the client secret is a `{{resolve:secretsmanager:...}}` dynamic reference, so it never lands in the template.
 - Log group `/ecs/runway/{name}` with 14-day retention.
+- A job app is headless: no target group, no listener rule, service desired count 0; only the task definition the schedule starts from.
+- With jobs: one scheduler role (`ecs:RunTask` on this task definition in this cluster, `iam:PassRole` on its two roles) and one `AWS::Scheduler::Schedule` per job, UTC, no retries, Spot, in the app's security group, task group `job:{name}` so the control plane can tell job tasks from service tasks.
 
 ## Control plane IAM
 
@@ -183,7 +196,7 @@ enumerated rather than wildcarded:
 - `ssm:PutParameter`, `ssm:DeleteParameter`, `ssm:GetParametersByPath` on `/runway/sandbox/apps/*`; `ssm:GetParameter` on `/runway/sandbox/*`.
 - `logs:GetLogEvents`, `logs:FilterLogEvents` on `/ecs/runway/*`; `logs:StartQuery` on the flow and DNS query log groups only.
 - `iam:PassRole` restricted to roles created by `runway-app-*` stacks.
-- `ecs:DescribeServices`, `ecs:DescribeTasks`, `ecs:ListTasks`, `ecs:UpdateService` on the cluster.
+- `ecs:DescribeServices`, `ecs:DescribeTasks`, `ecs:ListTasks`, `ecs:UpdateService` on the cluster; `ecs:RunTask` on `runway-app-*` task definitions in the cluster, `ecs:StopTask` on its tasks, and `iam:PassRole` on `runway-app-*` roles to ECS (jobs: "run now" and the time limit).
 - Secrets Manager read of the RDS admin secret (for provisioning app databases).
 
 ## Guardrails (non-negotiable)

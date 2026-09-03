@@ -153,7 +153,11 @@ func New(cfg config.Config, st Store, gh GitHub, aws *awsx.Clients, db Provision
 	return &Service{cfg: cfg, store: st, gh: gh, aws: aws, db: db, log: log}
 }
 
+// AppURL is where a web app answers; a job app has no address.
 func (s *Service) AppURL(app domain.App) string {
+	if app.Kind == domain.AppKindJob {
+		return ""
+	}
 	return "https://" + app.Name + "." + s.cfg.BaseDomain
 }
 
@@ -271,6 +275,11 @@ type CreateAppInput struct {
 	Replicas     int
 	WantDatabase bool
 	RequireAuth  bool
+
+	// Kind job: the start command runs on Schedule and exits; no address.
+	Kind           domain.AppKind
+	Schedule       string
+	TimeoutMinutes int
 }
 
 func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateAppInput) (domain.App, error) {
@@ -294,6 +303,23 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 	if err := s.repoAllowed(ctx, repo.FullName); err != nil {
 		return domain.App{}, err
 	}
+	kind := in.Kind
+	if kind == "" {
+		kind = domain.AppKindWeb
+	}
+	if kind != domain.AppKindWeb && kind != domain.AppKindJob {
+		return domain.App{}, errors.New("kind must be web or job")
+	}
+	// A job app's schedule is validated before anything is created, so a
+	// typo never leaves a half-made app behind.
+	var runJob domain.CronJob
+	if kind == domain.AppKindJob {
+		runJob = domain.CronJob{Name: domain.JobAppRunName, TimeoutMinutes: defaultJobTimeout, Enabled: true, CreatedBy: actor.Email}
+		if err := applyJobInput(&runJob, JobInput{Schedule: in.Schedule, TimeoutMinutes: in.TimeoutMinutes}); err != nil {
+			return domain.App{}, err
+		}
+		in.Replicas, in.RequireAuth = 0, false
+	}
 
 	app := domain.App{
 		Name:           in.Name,
@@ -314,6 +340,7 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 		MemoryMB:       in.MemoryMB,
 		Replicas:       in.Replicas,
 		RequireAuth:    in.RequireAuth,
+		Kind:           kind,
 		Status:         domain.AppStatusNew,
 	}
 	applyDefaults(&app)
@@ -326,7 +353,18 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 	if err := s.store.CreateApp(ctx, &app); err != nil {
 		return domain.App{}, err
 	}
-	s.audit(ctx, actor, "app.create", &app, map[string]any{"repo": app.RepoFullName, "builder": app.Builder, "requireAuth": app.RequireAuth})
+	if kind == domain.AppKindJob {
+		cs, err := s.cronStore()
+		if err != nil {
+			return app, err
+		}
+		runJob.AppID = app.ID
+		if err := cs.CreateCronJob(ctx, &runJob); err != nil {
+			return app, fmt.Errorf("app created but its schedule could not be saved: %w", err)
+		}
+		app.Job = &domain.JobSchedule{Schedule: runJob.Schedule, ScheduleExpr: runJob.ScheduleExpr, ScheduleText: runJob.ScheduleText, TimeoutMinutes: runJob.TimeoutMinutes, Enabled: true}
+	}
+	s.audit(ctx, actor, "app.create", &app, map[string]any{"repo": app.RepoFullName, "builder": app.Builder, "requireAuth": app.RequireAuth, "kind": app.Kind})
 	// Push this app's callback to the shared Dex client now, whether or not the
 	// gate is on yet, so enabling it later is instant. A failure blocks the
 	// create only when the user actually asked for sign-in; otherwise it is a
@@ -375,8 +413,12 @@ func applyDefaults(app *domain.App) {
 	if app.MemoryMB == 0 {
 		app.MemoryMB = domain.DefaultMemoryMB
 	}
-	if app.Replicas == 0 && app.Status == domain.AppStatusNew {
+	if app.Replicas == 0 && app.Status == domain.AppStatusNew && app.Kind != domain.AppKindJob {
 		app.Replicas = domain.DefaultReplicas
+	}
+	if app.Kind == domain.AppKindJob {
+		// No always-on task and no address, whatever was asked for.
+		app.Replicas, app.RequireAuth = 0, false
 	}
 	if app.Framework == "" {
 		app.Framework = "unknown"
@@ -859,6 +901,19 @@ func (s *Service) RuntimeLogs(ctx context.Context, app domain.App, since time.Ti
 		return s.aws.Logs.Latest(ctx, group, "app/", limit)
 	}
 	return s.aws.Logs.Filter(ctx, group, "app/", since, limit)
+}
+
+// TaskLogs returns one task's output: a scheduled job run, or one replica of
+// the service. Streams are named app/app/{taskId} by the task definition.
+func (s *Service) TaskLogs(ctx context.Context, app domain.App, taskID string, limit int) ([]awsx.LogLine, error) {
+	if s.aws == nil {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 500
+	}
+	group := "/ecs/" + s.cfg.PlatformName + "/" + app.Name
+	return s.aws.Logs.Stream(ctx, group, "app/app/"+taskID, limit)
 }
 
 // NewProvisioner builds the database provisioner from config: the admin

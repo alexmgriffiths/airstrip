@@ -1,0 +1,22 @@
+.jobs__cmd {
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jobs__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.jobs__row2 {
+  margin-top: 12px;
+}
+
+tr.is-dim > td:not(.jobs__actions) {
+  opacity: 0.55;
+}

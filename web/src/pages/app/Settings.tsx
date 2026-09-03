@@ -10,7 +10,7 @@ import { useToast } from '../../ui/Toast/Toast'
 import { useApp } from '../AppDetail'
 import '../../components/settings/Settings.css'
 
-const index = [
+const indexAll = [
   { id: 'general', label: 'General' },
   { id: 'build', label: 'Build and run' },
   { id: 'signin', label: 'Sign-in' },
@@ -23,6 +23,8 @@ const index = [
 
 export function Settings() {
   const { app, reloadApp } = useApp()
+  const isJob = app.kind === 'job'
+  const index = indexAll.filter((i) => !(isJob && i.id === 'signin'))
   const { meta } = useSession()
   const toast = useToast()
   const navigate = useNavigate()
@@ -62,7 +64,7 @@ export function Settings() {
       <div className="settings__sections">
         <GeneralSection app={app} onSave={save} />
         <BuildSection app={app} onSave={save} />
-        <SignInSection app={app} gating={meta.authGating} onSave={save} />
+        {!isJob && <SignInSection app={app} gating={meta.authGating} onSave={save} />}
         <SizeSection app={app} onSave={save} />
         <VariablesSection
           vars={env.data}

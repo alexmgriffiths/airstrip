@@ -1,8 +1,9 @@
 import { Link } from 'react-router-dom'
 import { api } from '../../api/client'
-import type { App, AuditEvent, MetricsResult } from '../../api/types'
+import type { App, AuditEvent, CronRun, MetricsResult } from '../../api/types'
 import { AuditList } from '../../components/AuditList'
 import { MetricTiles } from '../../components/MetricTiles'
+import { RunsTable } from '../../components/RunsTable'
 import { dateTime, duration, relativeTime } from '../../lib/time'
 import { usePoll } from '../../lib/usePoll'
 import { Button } from '../../ui/Button/Button'
@@ -18,10 +19,12 @@ import { useApp } from '../AppDetail'
 import './Overview.css'
 
 export function Overview() {
-  const { app } = useApp()
+  const { app, runs } = useApp()
+  const isJob = app.kind === 'job'
   const audit = usePoll(() => api.appAudit(app.name), { deps: [app.name, app.updatedAt] })
-  const metrics = usePoll(() => api.metrics(app.name, '1h'), { intervalMs: 60_000, active: true, deps: [app.name] })
-  return <OverviewBody app={app} audit={audit.data} auditError={audit.error} auditLoading={audit.loading} metrics={metrics.data} />
+  // Metrics come from the ALB and the service; a job app has neither.
+  const metrics = usePoll<MetricsResult | null>(() => (isJob ? Promise.resolve(null) : api.metrics(app.name, '1h')), { intervalMs: 60_000, active: !isJob, deps: [app.name, isJob] })
+  return <OverviewBody app={app} audit={audit.data} auditError={audit.error} auditLoading={audit.loading} metrics={metrics.data} runs={runs} />
 }
 
 const cpuLabel: Record<number, string> = { 256: '¼ vCPU', 512: '½ vCPU', 1024: '1 vCPU' }
@@ -34,23 +37,48 @@ export function OverviewBody({
   auditError,
   auditLoading,
   metrics = null,
+  runs = null,
 }: {
   app: App
   audit: AuditEvent[] | null
   auditError?: string | null
   auditLoading?: boolean
   metrics?: MetricsResult | null
+  /** Job apps: recent runs for the card that replaces the metric tiles. */
+  runs?: CronRun[] | null
 }) {
   const d = app.latestDeployment
   const base = `/apps/${app.name}`
+  const isJob = app.kind === 'job'
   const host = app.url.replace(/^https?:\/\//, '')
   // The header already shows the stepper while a deployment is in flight or failed; show it here only at rest.
   const showStepper = !d || !(isInProgress(d) || d.status === 'failed')
   return (
     <div className="overview">
-      <div className="overview__deploy">
-        <MetricTiles app={app} metrics={metrics} to={`${base}/metrics`} />
-      </div>
+      {isJob ? (
+        <Card className="overview__deploy">
+          <CardHeader
+            title="Recent runs"
+            description={app.job ? (app.job.enabled ? `Runs ${app.job.scheduleText}.` : `Paused. Would run ${app.job.scheduleText}.`) : undefined}
+            actions={
+              <Button to={`${base}/runs`} size="sm">
+                All runs
+              </Button>
+            }
+          />
+          {runs && runs.length > 0 ? (
+            <RunsTable appName={app.name} runs={runs.slice(0, 5)} showJob={false} />
+          ) : (
+            <CardBody>
+              <p className="dim small">{runs ? 'Not run yet. The first run happens on the schedule, or press Run now above.' : 'Loading runs…'}</p>
+            </CardBody>
+          )}
+        </Card>
+      ) : (
+        <div className="overview__deploy">
+          <MetricTiles app={app} metrics={metrics} to={`${base}/metrics`} />
+        </div>
+      )}
       <Card className="overview__deploy">
         <CardHeader
           title="Latest deployment"
@@ -82,19 +110,23 @@ export function OverviewBody({
       </Card>
 
       <Card>
-        <CardHeader title="Address and source" />
+        <CardHeader title={isJob ? 'Source' : 'Address and source'} />
         <CardBody flush>
           <div className="overview__kv">
             <KeyValue
               items={[
-                {
-                  key: 'Address',
-                  value: (
-                    <a href={app.url} target="_blank" rel="noreferrer" className="link mono">
-                      {host}
-                    </a>
-                  ),
-                },
+                ...(isJob
+                  ? [{ key: 'Runs', value: app.job ? `${app.job.scheduleText} · limit ${app.job.timeoutMinutes} min` : '' }, { key: 'Command', value: <span className="mono">{app.startCommand || 'image default'}</span> }]
+                  : [
+                      {
+                        key: 'Address',
+                        value: (
+                          <a href={app.url} target="_blank" rel="noreferrer" className="link mono">
+                            {host}
+                          </a>
+                        ),
+                      },
+                    ]),
                 { key: 'Repository', value: <RepoLink repo={app.repoFullName} /> },
                 { key: 'Branch', value: <BranchLink repo={app.repoFullName} branch={app.defaultBranch} /> },
                 ...(app.rootDir ? [{ key: 'Root folder', value: <span className="mono">/{app.rootDir}</span> }] : []),
@@ -122,16 +154,20 @@ export function OverviewBody({
             {app.hasStorage && <Chip tone="ok">Storage</Chip>}
             {app.requireAuth && <Chip tone="accent">Sign-in required</Chip>}
             {!app.hasDatabase && !app.hasCache && !app.hasStorage && !app.requireAuth && (
-              <span className="dim small">Nothing yet. Add Postgres, Redis, storage, or sign-in from Settings.</span>
+              <span className="dim small">{isJob ? 'Nothing yet. Add Postgres, Redis or storage from Settings.' : 'Nothing yet. Add Postgres, Redis, storage, or sign-in from Settings.'}</span>
             )}
           </div>
           <KeyValue
             items={[
               { key: 'Size', value: `${cpuLabel[app.cpu] ?? app.cpu} · ${memLabel(app.memoryMb)}` },
-              {
-                key: 'Instances',
-                value: app.replicas === 0 ? <span className="row" style={{ gap: 6 }}>0 <Chip tone="warn">paused</Chip></span> : String(app.replicas),
-              },
+              ...(isJob
+                ? []
+                : [
+                    {
+                      key: 'Instances',
+                      value: app.replicas === 0 ? <span className="row" style={{ gap: 6 }}>0 <Chip tone="warn">paused</Chip></span> : String(app.replicas),
+                    },
+                  ]),
               { key: 'Created', value: <span title={dateTime(app.createdAt)}>{relativeTime(app.createdAt)}</span> },
             ]}
           />

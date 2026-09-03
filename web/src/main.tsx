@@ -15,7 +15,9 @@ import { Database, DatabaseSchema, DatabaseTables } from './pages/app/Database'
 import { Deployments } from './pages/app/Deployments'
 import { Logs } from './pages/app/Logs'
 import { Egress } from './pages/app/Egress'
+import { Jobs } from './pages/app/Jobs'
 import { Metrics } from './pages/app/Metrics'
+import { Runs } from './pages/app/Runs'
 import { Overview } from './pages/app/Overview'
 import { Settings } from './pages/app/Settings'
 import { Storage } from './pages/app/Storage'
@@ -45,6 +47,8 @@ const router = createBrowserRouter([
           { index: true, element: <Overview /> },
           { path: 'deployments', element: <Deployments /> },
           { path: 'logs', element: <Logs /> },
+          { path: 'jobs', element: <Jobs /> },
+          { path: 'runs', element: <Runs /> },
           { path: 'metrics', element: <Metrics /> },
           { path: 'egress', element: <Egress /> },
           {

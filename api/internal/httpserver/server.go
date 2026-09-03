@@ -125,6 +125,14 @@ func (s *Server) routes() {
 	m.Handle("DELETE /api/v1/apps/{name}/cache", user(s.withApp(s.handleDisableCache)))
 	m.Handle("GET /api/v1/apps/{name}/audit", user(s.withApp(s.handleAppAudit)))
 
+	// Scheduled jobs: commands run inside the app's image on a schedule.
+	m.Handle("GET /api/v1/apps/{name}/jobs", user(s.withApp(s.handleListJobs)))
+	m.Handle("POST /api/v1/apps/{name}/jobs", user(s.withApp(s.handleCreateJob)))
+	m.Handle("GET /api/v1/apps/{name}/jobs/runs", user(s.withApp(s.handleListJobRuns)))
+	m.Handle("PATCH /api/v1/apps/{name}/jobs/{job}", user(s.withApp(s.handleUpdateJob)))
+	m.Handle("DELETE /api/v1/apps/{name}/jobs/{job}", user(s.withApp(s.handleDeleteJob)))
+	m.Handle("POST /api/v1/apps/{name}/jobs/{job}/run", user(s.withApp(s.handleRunJob)))
+
 	// Database and Storage tabs, Redis flush. Each checks the add-on is attached.
 	m.Handle("GET /api/v1/apps/{name}/db/tables", user(s.withApp(s.handleDBTables)))
 	m.Handle("GET /api/v1/apps/{name}/db/tables/{table}/rows", user(s.withApp(s.handleDBRows)))

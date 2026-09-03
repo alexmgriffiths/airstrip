@@ -187,8 +187,10 @@ func (s *Service) pollBuild(ctx context.Context, app domain.App, d domain.Deploy
 
 // --- rollout -----------------------------------------------------------------
 
-func (s *Service) spec(app domain.App, imageURI string, keys []string) stacktemplate.Spec {
+func (s *Service) spec(app domain.App, imageURI string, keys []string, jobs []domain.CronJob) stacktemplate.Spec {
 	return stacktemplate.Spec{
+		Jobs:                templateJobs(app, jobs),
+		Headless:            app.Kind == domain.AppKindJob,
 		Platform:            s.cfg.PlatformName,
 		Stage:               s.cfg.Stage,
 		AppName:             app.Name,
@@ -241,7 +243,11 @@ func (s *Service) startRollout(ctx context.Context, app domain.App, d domain.Dep
 	for _, v := range vars {
 		keys = append(keys, v.Key)
 	}
-	spec := s.spec(app, d.ImageURI, keys)
+	jobs, err := s.store.ListCronJobs(ctx, app.ID)
+	if err != nil {
+		return err
+	}
+	spec := s.spec(app, d.ImageURI, keys, jobs)
 	if err := stacktemplate.Validate(spec); err != nil {
 		return s.fail(ctx, d, err.Error())
 	}

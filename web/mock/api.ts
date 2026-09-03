@@ -10,7 +10,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
-import type { AllowRule, App, AuditEvent, Deployment, EnvVar, LogLine, Repo, User } from '../src/api/types.ts'
+import type { AllowRule, App, AuditEvent, CronJob, CronRun, Deployment, EnvVar, LogLine, Repo, User } from '../src/api/types.ts'
 import * as fx from '../src/fixtures.ts'
 
 type State = {
@@ -26,6 +26,8 @@ type State = {
   runtimeLogs: Record<string, LogLine[]>
   buildStarted: Record<string, number>
   objects: Record<string, MockObject[]>
+  jobs: Record<string, CronJob[]>
+  runs: Record<string, CronRun[]>
 }
 
 type MockObject = { key: string; size: number; lastModified: string; etag: string; contentType: string; body?: Buffer }
@@ -35,6 +37,8 @@ const now = () => new Date().toISOString()
 
 function seed(): State {
   const apps = clone(fx.apps)
+  // The job app is live and has a schedule row backing its header.
+  apps[2].latestDeployment = clone(fx.salesSync.latestDeployment)
   // Seed echo as live (not mid-build) so the first thing you see is calm.
   apps[0].latestDeployment = clone(fx.liveDeployment)
   // Give echo every add-on so the Database and Storage tabs are there to preview.
@@ -51,13 +55,16 @@ function seed(): State {
     deployments: {
       echo: clone(fx.deployments.filter((d: Deployment) => d.number !== 15)),
       'sandbox-hello': [clone(fx.hello.latestDeployment!)],
+      'sales-sync': [clone(fx.salesSync.latestDeployment!)],
     },
-    env: { echo: clone(fx.envVars), 'sandbox-hello': [] },
+    env: { echo: clone(fx.envVars), 'sandbox-hello': [], 'sales-sync': [{ key: 'DATABASE_URL', updatedBy: 'runway', updatedAt: now() }] },
     audit: clone(fx.audit),
     allowlist: clone(fx.allowlist),
-    runtimeLogs: { echo: clone(fx.runtimeLogs), 'sandbox-hello': [] },
+    runtimeLogs: { echo: clone(fx.runtimeLogs), 'sandbox-hello': [], 'sales-sync': [] },
     buildStarted: {},
     objects: { echo: fx.storageObjects.map((o) => ({ ...o, contentType: o.contentType ?? 'application/octet-stream' })) },
+    jobs: { echo: clone(fx.jobs), 'sales-sync': [clone(fx.salesSync.job!)] },
+    runs: { echo: clone(fx.jobRuns), 'sales-sync': clone(fx.salesSyncRuns) },
   }
 }
 
@@ -223,10 +230,14 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
     if (!repo) return err(res, 404, 'Repository not found.')
     if (!repo.allowed) return err(res, 403, 'This repository is not on the allowlist.')
     if (b.requireAuth && !fx.meta.authGating) return err(res, 503, 'Sign-in gating is not configured.')
+    const kind: App['kind'] = b.kind === 'job' ? 'job' : 'web'
+    const sched = kind === 'job' ? describeSchedule(String(b.schedule ?? '')) : null
+    if (kind === 'job' && !sched) return err(res, 400, 'invalid schedule: use "every 15 minutes", a five-field cron line like "0 9 * * 1-5", or rate(...) / cron(...)')
     const a: App = {
       id: `a${Date.now()}`,
       name,
-      url: `https://${name}.${fx.meta.baseDomain}`,
+      url: kind === 'job' ? '' : `https://${name}.${fx.meta.baseDomain}`,
+      kind,
       ownerId: state.me.id,
       ownerEmail: state.me.email,
       repoId: repo.id,
@@ -242,17 +253,22 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       healthPath: String(b.healthPath ?? '/'),
       cpu: Number(b.cpu ?? 256) as App['cpu'],
       memoryMb: Number(b.memoryMb ?? 512),
-      replicas: Number(b.replicas ?? 1) as App['replicas'],
+      replicas: kind === 'job' ? 0 : (Number(b.replicas ?? 1) as App['replicas']),
       notify: true,
       hasDatabase: !!b.wantDatabase,
       hasCache: false,
-      requireAuth: !!b.requireAuth,
+      requireAuth: kind === 'web' && !!b.requireAuth,
       hasStorage: false,
       storageRetentionDays: 0,
       status: 'new',
       createdAt: now(),
       updatedAt: now(),
       latestDeployment: null,
+    }
+    if (kind === 'job' && sched) {
+      const run: CronJob = { name: 'run', schedule: String(b.schedule), scheduleExpression: sched.expr, scheduleText: sched.text, command: a.startCommand, timeoutMinutes: Number(b.timeoutMinutes) || 60, enabled: true, createdBy: state.me.email, createdAt: now(), updatedAt: now() }
+      a.job = run
+      state.jobs[name] = [run]
     }
     state.apps.push(a)
     repo.appName = name
@@ -357,6 +373,74 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       return send(res, 200, a)
     }
     if (rest === 'audit') return send(res, 200, state.audit.filter((e) => e.appName === name))
+
+    // ---- scheduled jobs
+    if (rest === 'jobs' && m === 'GET') return send(res, 200, state.jobs[name] ?? [])
+    if (rest === 'jobs/runs' && m === 'GET') return send(res, 200, (state.runs[name] ?? []).slice(0, Number(url.searchParams.get('limit') ?? 50)))
+    if (rest === 'jobs' && m === 'POST') {
+      const b = await body(req)
+      const jobName = String(b.name ?? '').toLowerCase()
+      if (!/^[a-z0-9][a-z0-9-]{0,19}$/.test(jobName)) return err(res, 400, 'invalid job: the name is lowercase letters, digits and dashes, up to 20 characters')
+      const list = (state.jobs[name] ??= [])
+      if (list.some((j) => j.name === jobName)) return err(res, 409, 'already exists')
+      const sched = describeSchedule(String(b.schedule ?? ''))
+      if (!sched) return err(res, 400, 'invalid schedule: use "every 15 minutes", a five-field cron line like "0 9 * * 1-5", or rate(...) / cron(...)')
+      if (!String(b.command ?? '').trim()) return err(res, 400, 'invalid job: the command is empty')
+      const job: CronJob = { name: jobName, schedule: String(b.schedule), scheduleExpression: sched.expr, scheduleText: sched.text, command: String(b.command).trim(), timeoutMinutes: Number(b.timeoutMinutes) || 60, enabled: true, createdBy: state.me.email, createdAt: now(), updatedAt: now() }
+      list.push(job)
+      log(state.me.email, 'job.create', name, { job: job.name, schedule: job.scheduleText, command: job.command })
+      if (a.latestDeployment) startDeployment(a, { trigger: 'manual', by: state.me.email, image: a.latestDeployment.imageUri, sha: a.latestDeployment.commitSha, message: 'Update scheduled jobs' })
+      return send(res, 201, job)
+    }
+    if (rest.startsWith('jobs/')) {
+      const [, jobName, action] = rest.split('/')
+      const list = state.jobs[name] ?? []
+      const job = list.find((j) => j.name === jobName)
+      if (!job) return err(res, 404, 'not found')
+      if (m === 'PATCH') {
+        const b = await body(req)
+        if (b.schedule !== undefined) {
+          const sched = describeSchedule(String(b.schedule))
+          if (!sched) return err(res, 400, 'invalid schedule')
+          job.schedule = String(b.schedule)
+          job.scheduleExpression = sched.expr
+          job.scheduleText = sched.text
+        }
+        if (b.command !== undefined) job.command = String(b.command)
+        if (b.timeoutMinutes !== undefined) job.timeoutMinutes = Number(b.timeoutMinutes)
+        if (b.enabled !== undefined) job.enabled = !!b.enabled
+        job.updatedAt = now()
+        if (a.kind === 'job' && job.name === 'run') {
+          a.job = { ...job }
+          a.updatedAt = now()
+          if (a.latestDeployment) startDeployment(a, { trigger: 'manual', by: state.me.email, image: a.latestDeployment.imageUri, sha: a.latestDeployment.commitSha, message: 'Update scheduled jobs' })
+        }
+        log(state.me.email, 'job.update', name, { job: job.name, schedule: job.scheduleText, enabled: job.enabled })
+        return send(res, 200, job)
+      }
+      if (m === 'DELETE') {
+        if (a.kind === 'job' && jobName === 'run') return err(res, 400, 'invalid job: this app is the job; pause it instead, or delete the app')
+        state.jobs[name] = list.filter((j) => j.name !== jobName)
+        log(state.me.email, 'job.delete', name, { job: jobName })
+        return send(res, 204)
+      }
+      if (m === 'POST' && action === 'run') {
+        if (!a.latestDeployment?.imageUri) return err(res, 400, 'that deployment never produced an image')
+        const taskId = Array.from({ length: 32 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('')
+        const run: CronRun = { taskId, job: job.name, trigger: 'manual', triggeredBy: state.me.email, status: 'running', exitCode: null, reason: '', startedAt: now(), stoppedAt: null }
+        ;(state.runs[name] ??= []).unshift(run)
+        state.runtimeLogs[name] ??= []
+        setTimeout(() => {
+          const fail = job.command.includes('fail')
+          run.status = fail ? 'failed' : 'succeeded'
+          run.exitCode = fail ? 1 : 0
+          run.reason = fail ? 'exited with code 1' : ''
+          run.stoppedAt = now()
+        }, 6000)
+        log(state.me.email, 'job.run', name, { job: job.name, task: taskId })
+        return send(res, 202, run)
+      }
+    }
 
     // ---- metrics + notify
     if (rest === 'metrics') return send(res, 200, fx.metricsFor((url.searchParams.get('range') as '1h') || '1h', name.length))
@@ -595,4 +679,22 @@ function mockQuery(sql: string, write: boolean) {
     return { columns: [{ name: '?column?', type: 'text' }], rows: [['(mock) no such table in the fixtures: try users, items, accounts or sessions']], rowCount: 1, truncated: false, command: 'SELECT', durationMs: 1 }
   }
   return `syntax error at or near "${sql.split(/\s+/)[0]}" (at character 1)`
+}
+
+/** A small stand-in for the control plane's schedule parser: the presets the UI emits, nothing more. */
+function describeSchedule(input: string): { expr: string; text: string } | null {
+  const s = input.trim().toLowerCase()
+  const every = /^every (\d+) (minutes|hours|days)$/.exec(s)
+  if (every) return { expr: `rate(${every[1]} ${every[2]})`, text: s }
+  if (s === 'every hour') return { expr: 'rate(1 hour)', text: s }
+  const f = s.split(/\s+/)
+  if (f.length !== 5) return /^(rate|cron)\(.+\)$/.test(s) ? { expr: s, text: s } : null
+  const [mi, h, , , dow] = f
+  const at = `${h.padStart(2, '0')}:${mi.padStart(2, '0')} UTC`
+  const names = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  if (h === '*') return { expr: `cron(${mi} * * * ? *)`, text: `every hour at :${mi.padStart(2, '0')}` }
+  if (dow === '*') return { expr: `cron(${mi} ${h} * * ? *)`, text: `every day at ${at}` }
+  if (dow === '1-5') return { expr: `cron(${mi} ${h} ? * MON-FRI *)`, text: `every weekday at ${at}` }
+  if (/^[0-6]$/.test(dow)) return { expr: `cron(${mi} ${h} ? * ${names[Number(dow)].slice(0, 3).toUpperCase()} *)`, text: `every ${names[Number(dow)]} at ${at}` }
+  return { expr: `cron(${mi} ${h} ? * ${dow} *)`, text: `cron(${mi} ${h} ? * ${dow} *)` }
 }

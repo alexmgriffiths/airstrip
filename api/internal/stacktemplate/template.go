@@ -55,7 +55,26 @@ type Spec struct {
 	SSMParamPrefix      string   // /runway/sandbox/apps/{app}
 	SecretKeys          []string // env var names, one SSM SecureString each
 	LogRetentionDay     int
+	// Jobs are commands run inside the app's image on a schedule: one
+	// EventBridge Scheduler schedule each, starting a one-off task from the
+	// same task definition (same image, variables, database, roles).
+	Jobs []Job
+	// Headless: a job app. No target group, no listener rule, no running
+	// task; the stack exists to hold the task definition the schedules use.
+	Headless bool
 }
+
+// Job is one scheduled command.
+type Job struct {
+	Name     string   // slug, unique per app
+	Schedule string   // EventBridge expression: cron(...) or rate(...)
+	Command  []string // container command override; empty runs the image as is
+	Enabled  bool
+}
+
+// JobGroup is the ECS task group a job's tasks run under, which is how the
+// control plane tells job tasks from service tasks (group "service:...").
+func JobGroup(job string) string { return "job:" + job }
 
 // StackName is the CloudFormation stack name for an app.
 func StackName(platform, app string) string { return platform + "-app-" + app }
@@ -319,6 +338,32 @@ func Render(s Spec) (string, error) {
 		}}
 	}
 
+	if len(s.Jobs) > 0 {
+		addJobs(s, resources, roleName, tags)
+	}
+	if s.Headless {
+		delete(resources, "TargetGroup")
+		delete(resources, "ListenerRule")
+		svc := resources["Service"].(map[string]any)
+		delete(svc, "DependsOn")
+		props := svc["Properties"].(map[string]any)
+		delete(props, "LoadBalancers")
+		delete(props, "HealthCheckGracePeriodSeconds")
+		props["DesiredCount"] = 0
+		delete(resources, "SecurityGroup")
+		resources["SecurityGroup"] = map[string]any{
+			"Type": "AWS::EC2::SecurityGroup",
+			"Properties": map[string]any{
+				"GroupDescription": s.Platform + " app " + s.AppName + " (job)",
+				"VpcId":            s.VpcID,
+				"SecurityGroupEgress": []map[string]any{{
+					"IpProtocol": "-1", "CidrIp": "0.0.0.0/0", "Description": "egress via NAT",
+				}},
+				"Tags": tags,
+			},
+		}
+	}
+
 	if s.HasDatabase && s.DbSgID != "" {
 		resources["DbIngress"] = map[string]any{
 			"Type": "AWS::EC2::SecurityGroupIngress",
@@ -337,11 +382,7 @@ func Render(s Spec) (string, error) {
 		"AWSTemplateFormatVersion": "2010-09-09",
 		"Description":              fmt.Sprintf("%s app %s (managed by the %s control plane; do not edit by hand)", s.Platform, s.AppName, s.Platform),
 		"Resources":                resources,
-		"Outputs": map[string]any{
-			"ServiceName":    map[string]any{"Value": ref("Service", "Name")},
-			"TargetGroupArn": map[string]any{"Value": ref("TargetGroup", "")},
-			"Url":            map[string]any{"Value": "https://" + s.Hostname},
-		},
+		"Outputs":                  outputs(s),
 	}
 
 	b, err := json.MarshalIndent(tmpl, "", "  ")
@@ -428,6 +469,141 @@ func containers(s Spec, env, secrets []map[string]string, logGroupName string) [
 		})
 	}
 	return out
+}
+
+// addJobs renders one scheduler role for the app and one schedule per job.
+// The schedule starts a task from the app's current task definition with
+// the app container's command replaced, in the app's own security group,
+// on Spot like the service. The control plane watches the tasks and stops
+// one that outlives the job's limit.
+func addJobs(s Spec, resources map[string]any, roleName string, tags []map[string]string) {
+	clusterArn := fmt.Sprintf("arn:aws:ecs:%s:%s:cluster/%s", s.Region, s.AccountID, s.ClusterName)
+	resources["JobRole"] = map[string]any{
+		"Type": "AWS::IAM::Role",
+		"Properties": map[string]any{
+			"RoleName": roleName + "-scheduler",
+			"AssumeRolePolicyDocument": map[string]any{
+				"Version": "2012-10-17",
+				"Statement": []map[string]any{{
+					"Effect":    "Allow",
+					"Principal": map[string]any{"Service": "scheduler.amazonaws.com"},
+					"Action":    "sts:AssumeRole",
+					"Condition": map[string]any{"StringEquals": map[string]any{"aws:SourceAccount": s.AccountID}},
+				}},
+			},
+			"Policies": []map[string]any{{
+				"PolicyName": "run-app-task",
+				"PolicyDocument": map[string]any{
+					"Version": "2012-10-17",
+					"Statement": []map[string]any{
+						{
+							"Effect":    "Allow",
+							"Action":    []string{"ecs:RunTask"},
+							"Resource":  fmt.Sprintf("arn:aws:ecs:%s:%s:task-definition/%s:*", s.Region, s.AccountID, roleName),
+							"Condition": map[string]any{"ArnEquals": map[string]any{"ecs:cluster": clusterArn}},
+						},
+						{
+							"Effect":    "Allow",
+							"Action":    []string{"ecs:TagResource"},
+							"Resource":  "*",
+							"Condition": map[string]any{"StringEquals": map[string]any{"ecs:CreateAction": "RunTask"}},
+						},
+						{
+							"Effect":   "Allow",
+							"Action":   []string{"iam:PassRole"},
+							"Resource": []any{ref("TaskRole", "Arn"), ref("ExecutionRole", "Arn")},
+						},
+					},
+				},
+			}},
+			"Tags": tags,
+		},
+	}
+	for _, j := range s.Jobs {
+		target := map[string]any{}
+		if len(j.Command) > 0 {
+			input, _ := json.Marshal(map[string]any{
+				"containerOverrides": []map[string]any{{"name": "app", "command": j.Command}},
+			})
+			target["Input"] = string(input)
+		}
+		state := "ENABLED"
+		if !j.Enabled {
+			state = "DISABLED"
+		}
+		resources["Job"+logicalID(j.Name)] = map[string]any{
+			"Type": "AWS::Scheduler::Schedule",
+			"Properties": map[string]any{
+				"Name":                       roleName + "-" + j.Name,
+				"Description":                fmt.Sprintf("%s job %q for app %s", s.Platform, j.Name, s.AppName),
+				"ScheduleExpression":         j.Schedule,
+				"ScheduleExpressionTimezone": "UTC",
+				"FlexibleTimeWindow":         map[string]any{"Mode": "OFF"},
+				"State":                      state,
+				"Target": merge(target, map[string]any{
+					"Arn":     clusterArn,
+					"RoleArn": ref("JobRole", "Arn"),
+					// A missed or failed start is not retried: the next
+					// scheduled run is the retry, and the run list shows it.
+					"RetryPolicy": map[string]any{"MaximumRetryAttempts": 0, "MaximumEventAgeInSeconds": 300},
+					"EcsParameters": map[string]any{
+						"TaskDefinitionArn":        ref("TaskDefinition", ""),
+						"TaskCount":                1,
+						"Group":                    JobGroup(j.Name),
+						"CapacityProviderStrategy": []map[string]any{{"CapacityProvider": "FARGATE_SPOT", "Weight": 1}},
+						"PlatformVersion":          "LATEST",
+						"PropagateTags":            "TASK_DEFINITION",
+						"NetworkConfiguration": map[string]any{
+							"AwsvpcConfiguration": map[string]any{
+								"AssignPublicIp": "DISABLED",
+								"Subnets":        s.SubnetIDs,
+								"SecurityGroups": []any{ref("SecurityGroup", "GroupId")},
+							},
+						},
+					},
+				}),
+			},
+		}
+	}
+}
+
+// outputs: a job app has neither a target group nor an address.
+func outputs(s Spec) map[string]any {
+	out := map[string]any{"ServiceName": map[string]any{"Value": ref("Service", "Name")}}
+	if !s.Headless {
+		out["TargetGroupArn"] = map[string]any{"Value": ref("TargetGroup", "")}
+		out["Url"] = map[string]any{"Value": "https://" + s.Hostname}
+	}
+	return out
+}
+
+func merge(into, from map[string]any) map[string]any {
+	for k, v := range from {
+		into[k] = v
+	}
+	return into
+}
+
+// logicalID turns "nightly-report" into "NightlyReport".
+func logicalID(name string) string {
+	var b strings.Builder
+	upper := true
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z':
+			if upper {
+				r -= 'a' - 'A'
+			}
+			b.WriteRune(r)
+			upper = false
+		case r >= '0' && r <= '9':
+			b.WriteRune(r)
+			upper = true
+		default:
+			upper = true
+		}
+	}
+	return b.String()
 }
 
 // ref builds {"Ref": name} or {"Fn::GetAtt": [name, attr]}.

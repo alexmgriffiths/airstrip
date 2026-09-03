@@ -26,6 +26,7 @@ type fakeStore struct {
 	env   map[string][]domain.EnvVar
 	audit []domain.AuditEvent
 	allow []domain.AllowRule
+	jobs  []domain.CronJob
 }
 
 func newFakeStore() *fakeStore {
@@ -257,6 +258,16 @@ func (f *fakeStore) Audit(_ context.Context, ev domain.AuditEvent) error {
 	f.audit = append(f.audit, ev)
 	return nil
 }
+func (f *fakeStore) ListCronJobs(_ context.Context, appID string) ([]domain.CronJob, error) {
+	var out []domain.CronJob
+	for _, j := range f.jobs {
+		if appID == "" || j.AppID == appID {
+			out = append(out, j)
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeStore) ListAllowlist(context.Context) ([]domain.AllowRule, error) {
 	return f.allow, nil
 }
@@ -794,5 +805,55 @@ func TestAllowlistGatesCreate(t *testing.T) {
 	repos, err := h.svc.Repos(context.Background())
 	if err != nil || len(repos) != 1 || repos[0].Allowed {
 		t.Fatalf("repo should be listed but not allowed: %+v %v", repos, err)
+	}
+}
+
+// A job app deploys headless: the stack the worker sends has no target group
+// or listener rule, a service at zero, and the schedule for its "run" job.
+func TestJobAppDeploysHeadless(t *testing.T) {
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	// The fake store has no cron tables; mark the app as a job by hand.
+	app.Kind, app.Replicas, app.StartCommand = domain.AppKindJob, 0, "python sync.py"
+	if err := h.store.UpdateAppSettings(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	h.store.jobs = []domain.CronJob{{AppID: app.ID, Name: domain.JobAppRunName, ScheduleExpr: "cron(0 2 * * ? *)", Enabled: true}}
+
+	h.svc.tick(ctx) // build started
+	h.build.result = awsx.BuildResult{Status: awsx.BuildSucceeded}
+	h.images.digest = "sha256:feed"
+	h.svc.tick(ctx) // build done
+	h.svc.tick(ctx) // stack deployed
+	if len(h.stacks.templates) != 1 {
+		t.Fatalf("stacks deployed: %d", len(h.stacks.templates))
+	}
+	tmpl := h.stacks.templates[0]
+	for _, absent := range []string{`"TargetGroup"`, `"ListenerRule"`, `"LoadBalancers"`} {
+		if strings.Contains(tmpl, absent) {
+			t.Fatalf("job app template must not contain %s", absent)
+		}
+	}
+	for _, want := range []string{`"DesiredCount": 0`, `"AWS::Scheduler::Schedule"`, `"Group": "job:run"`, `python sync.py`, `"Name": "runway-app-demo-run"`} {
+		if !strings.Contains(tmpl, want) {
+			t.Fatalf("job app template missing %s", want)
+		}
+	}
+	// A web app with the same job gets a command override and keeps its address.
+	app.Kind, app.Replicas = domain.AppKindWeb, 1
+	_ = h.store.UpdateAppSettings(ctx, app)
+	h.stacks.status = awsx.StackStatus{State: awsx.StackComplete, Raw: "CREATE_COMPLETE"}
+	h.svc.tick(ctx) // live
+	h.store.jobs[0].Name, h.store.jobs[0].Command = "nightly", "npm run report"
+	if _, err := h.svc.Trigger(ctx, app, domain.TriggerManual, "alex", "abc123", "again", h.latest(t, app.ID).ImageURI); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.tick(ctx)
+	tmpl = h.stacks.templates[len(h.stacks.templates)-1]
+	for _, want := range []string{`"TargetGroup"`, `"ListenerRule"`, `"Group": "job:nightly"`, `\"command\":[\"sh\",\"-c\",\"npm run report\"]`} {
+		if !strings.Contains(tmpl, want) {
+			t.Fatalf("web app template missing %s", want)
+		}
 	}
 }

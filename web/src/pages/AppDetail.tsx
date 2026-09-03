@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Outlet, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { api, ApiError } from '../api/client'
-import type { App } from '../api/types'
+import type { App, CronJobInput, CronRun } from '../api/types'
 import { AppHeader } from '../components/AppHeader'
 import { useSession } from '../components/Session'
 import { usePoll } from '../lib/usePoll'
@@ -18,6 +18,9 @@ export type AppContext = {
   lastStarted: number | null
   deployNow: () => void
   deploying: boolean
+  /** Job apps: recent runs, polled here so the header and Overview share them. */
+  runs: CronRun[] | null
+  reloadRuns: () => Promise<void>
 }
 
 export function useApp(): AppContext {
@@ -37,6 +40,13 @@ export function AppDetail() {
     intervalMs: 5_000,
     active: busy,
     deps: [name],
+  })
+  const isJob = app?.kind === 'job'
+  const [runningNow, setRunningNow] = useState(false)
+  const runsPoll = usePoll<CronRun[] | null>(() => (isJob ? api.jobRuns(name, 10) : Promise.resolve(null)), {
+    intervalMs: 10_000,
+    active: isJob,
+    deps: [name, isJob],
   })
   if (data !== app) setApp(data)
 
@@ -83,7 +93,38 @@ export function AppDetail() {
   const base = `/apps/${app.name}`
   return (
     <>
-      <AppHeader app={app} onDeploy={() => void deployNow()} deploying={deploying} />
+      <AppHeader
+        app={app}
+        onDeploy={() => void deployNow()}
+        deploying={deploying}
+        lastRun={isJob ? (runsPoll.data?.[0] ?? null) : undefined}
+        running={runningNow}
+        onRunNow={
+          isJob
+            ? async () => {
+                setRunningNow(true)
+                try {
+                  await api.runJob(app.name, 'run')
+                  toast.notify('Started a run. Its output shows up under Runs in a few seconds.')
+                  await runsPoll.reload()
+                } catch (e) {
+                  toast.fail(e instanceof ApiError ? e.message : 'Could not start a run.')
+                } finally {
+                  setRunningNow(false)
+                }
+              }
+            : undefined
+        }
+        onSaveSchedule={
+          isJob
+            ? async (patch: CronJobInput) => {
+                await api.updateJob(app.name, 'run', patch)
+                toast.notify(patch.enabled === false ? 'Paused. Redeploying so the schedule stops.' : 'Saved. Redeploying so the schedule takes effect.')
+                await reloadApp()
+              }
+            : undefined
+        }
+      />
       <Tabs
         bleed
         ariaLabel="App sections"
@@ -91,7 +132,8 @@ export function AppDetail() {
           { to: base, label: 'Overview', end: true },
           { to: `${base}/deployments`, label: 'Deployments' },
           { to: `${base}/logs`, label: 'Logs' },
-          { to: `${base}/metrics`, label: 'Metrics' },
+          // A job app is the job: its runs get a tab, and Metrics (built on the ALB) does not apply.
+          ...(isJob ? [{ to: `${base}/runs`, label: 'Runs' }] : [{ to: `${base}/jobs`, label: 'Jobs' }, { to: `${base}/metrics`, label: 'Metrics' }]),
           // Egress is moderation evidence for admins; owners never see it.
           ...(me.role === 'admin' ? [{ to: `${base}/egress`, label: 'Egress' }] : []),
           // Database and Storage exist only while the add-on is attached.
@@ -101,7 +143,7 @@ export function AppDetail() {
         ]}
       />
       <div className="page">
-        <Outlet context={{ app, reloadApp, lastStarted, deployNow: () => void deployNow(), deploying } satisfies AppContext} />
+        <Outlet context={{ app, reloadApp, lastStarted, deployNow: () => void deployNow(), deploying, runs: runsPoll.data ?? null, reloadRuns: runsPoll.reload } satisfies AppContext} />
       </div>
     </>
   )

@@ -39,6 +39,9 @@ type Store interface {
 
 	Audit(ctx context.Context, ev domain.AuditEvent) error
 
+	// Scheduled jobs are rendered into the app's stack, so the rollout reads them.
+	ListCronJobs(ctx context.Context, appID string) ([]domain.CronJob, error)
+
 	ListAllowlist(ctx context.Context) ([]domain.AllowRule, error)
 }
 

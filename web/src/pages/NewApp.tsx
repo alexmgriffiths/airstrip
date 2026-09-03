@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../api/client'
 import type { Builder, Cpu, Meta, Plan, Repo, Replicas } from '../api/types'
 import { builderOptions } from '../components/settings/Sections'
+import { limitLabel } from './app/Jobs'
+import { describeSchedule, ScheduleBuilder } from '../ui/ScheduleBuilder/ScheduleBuilder'
 import { useSession } from '../components/Session'
 import { nameProblem, slugify } from '../lib/slug'
 import { relativeTime } from '../lib/time'
@@ -35,6 +37,10 @@ export type NewAppConfig = {
   replicas: Replicas
   wantDatabase: boolean
   requireAuth: boolean
+  /** A website that is always on, or a job whose command runs on a schedule and exits. */
+  kind: 'web' | 'job'
+  schedule: string
+  timeoutMinutes: number
 }
 
 export function defaultConfig(repo: Repo): NewAppConfig {
@@ -52,6 +58,9 @@ export function defaultConfig(repo: Repo): NewAppConfig {
     replicas: 1,
     wantDatabase: false,
     requireAuth: false,
+    kind: 'web',
+    schedule: '0 9 * * *',
+    timeoutMinutes: 60,
   }
 }
 
@@ -87,7 +96,9 @@ export function NewApp() {
         memoryMb: config.memoryMb,
         replicas: config.replicas,
         wantDatabase: config.wantDatabase,
-        requireAuth: config.requireAuth && meta.authGating,
+        requireAuth: config.kind === 'web' && config.requireAuth && meta.authGating,
+        kind: config.kind,
+        ...(config.kind === 'job' ? { schedule: config.schedule, timeoutMinutes: config.timeoutMinutes } : {}),
       })
       toast.notify(`Created ${app.name}. First deployment is on its way.`)
       navigate(`/apps/${app.name}/deployments`)
@@ -347,9 +358,39 @@ export function Configure({
           }
         />
         <CardBody className="stack stack--lg">
-          <Field label="App name" htmlFor="name" error={config.name ? nameErr : null} hint={<span className="mono">https://{config.name || 'your-app'}.{meta.baseDomain}</span>}>
+          <Field label="What is this?" htmlFor="kind-web">
+            <div className="newapp__kinds" role="radiogroup" aria-label="Kind of app">
+              <button type="button" id="kind-web" role="radio" aria-checked={config.kind === 'web'} className={`newapp__kind${config.kind === 'web' ? ' is-on' : ''}`} onClick={() => set('kind', 'web')}>
+                <span className="newapp__kind-name">Website</span>
+                <span className="newapp__kind-desc">Always on, gets an address.</span>
+              </button>
+              <button type="button" role="radio" aria-checked={config.kind === 'job'} className={`newapp__kind${config.kind === 'job' ? ' is-on' : ''}`} onClick={() => set('kind', 'job')}>
+                <span className="newapp__kind-name">Scheduled job</span>
+                <span className="newapp__kind-desc">Runs its command on a schedule, then exits. No address.</span>
+              </button>
+            </div>
+          </Field>
+
+          <Field label="App name" htmlFor="name" error={config.name ? nameErr : null} hint={config.kind === 'job' ? 'The job\'s name in the list and the logs.' : <span className="mono">https://{config.name || 'your-app'}.{meta.baseDomain}</span>}>
             <Input id="name" mono invalid={!!config.name && !!nameErr} value={config.name} onChange={(e) => set('name', slugify(e.target.value))} autoComplete="off" spellCheck={false} />
           </Field>
+
+          {config.kind === 'job' && (
+            <div className="stack">
+              <Field label="Runs" htmlFor="job-when">
+                <ScheduleBuilder id="job-when" value={config.schedule} onChange={(v) => set('schedule', v)} />
+              </Field>
+              <Field label="Time limit" htmlFor="job-limit" hint="A run past this is stopped.">
+                <Select id="job-limit" value={config.timeoutMinutes} onChange={(e) => set('timeoutMinutes', Number(e.target.value))} style={{ maxWidth: 200 }}>
+                  {[15, 30, 60, 180, 360].map((l) => (
+                    <option key={l} value={l}>
+                      {limitLabel(l)}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
+          )}
 
           {planLoading ? (
             <Loading>Inspecting {repo.defaultBranch}</Loading>
@@ -393,8 +434,8 @@ export function Configure({
                   <Input id="out" mono value={config.outputDir} onChange={(e) => set('outputDir', e.target.value)} placeholder="dist" />
                 </Field>
               ) : (
-                <Field label="Start command" htmlFor="start" hint="Must listen on the port below.">
-                  <Input id="start" mono value={config.startCommand} onChange={(e) => set('startCommand', e.target.value)} placeholder="npm start" />
+                <Field label={config.kind === 'job' ? 'Command' : 'Start command'} htmlFor="start" hint={config.kind === 'job' ? 'Runs on the schedule, then exits. Empty runs the image as built.' : 'Must listen on the port below.'}>
+                  <Input id="start" mono value={config.startCommand} onChange={(e) => set('startCommand', e.target.value)} placeholder={config.kind === 'job' ? 'python sync.py' : 'npm start'} />
                 </Field>
               )}
             </div>
@@ -404,12 +445,16 @@ export function Configure({
             <Field label="Root folder" htmlFor="rootDir" hint="For monorepos. Empty means the repo root.">
               <Input id="rootDir" mono value={config.rootDir} onChange={(e) => set('rootDir', e.target.value.replace(/^\/+/, ''))} placeholder="apps/site" />
             </Field>
-            <Field label="Port" htmlFor="port" hint={config.builder === 'dockerfile' ? 'What the container listens on.' : 'Always 8080 for buildpacks.'}>
-              <Input id="port" mono type="number" min={1024} max={65535} value={config.port} disabled={config.builder !== 'dockerfile'} onChange={(e) => set('port', Number(e.target.value))} />
-            </Field>
-            <Field label="Health check path" htmlFor="health" hint="Must answer 200 once the app is up.">
-              <Input id="health" mono value={config.healthPath} onChange={(e) => set('healthPath', e.target.value)} />
-            </Field>
+            {config.kind === 'web' && (
+              <>
+                <Field label="Port" htmlFor="port" hint={config.builder === 'dockerfile' ? 'What the container listens on.' : 'Always 8080 for buildpacks.'}>
+                  <Input id="port" mono type="number" min={1024} max={65535} value={config.port} disabled={config.builder !== 'dockerfile'} onChange={(e) => set('port', Number(e.target.value))} />
+                </Field>
+                <Field label="Health check path" htmlFor="health" hint="Must answer 200 once the app is up.">
+                  <Input id="health" mono value={config.healthPath} onChange={(e) => set('healthPath', e.target.value)} />
+                </Field>
+              </>
+            )}
           </div>
 
           <Switch
@@ -424,6 +469,7 @@ export function Configure({
             hint="A private database just for this app, handed to it as DATABASE_URL. Turns on sign-in unless you say otherwise."
           />
 
+          {config.kind === 'web' && (
           <Switch
             checked={config.requireAuth && meta.authGating}
             disabled={!meta.authGating}
@@ -438,6 +484,7 @@ export function Configure({
                 : 'Not available yet: an admin needs to finish the sign-in setup.'
             }
           />
+          )}
 
           <details className="newapp__advanced">
             <summary>Size and scale</summary>
@@ -456,12 +503,14 @@ export function Configure({
                   <option value={2048}>2 GB</option>
                 </Select>
               </Field>
-              <Field label="Instances" htmlFor="rep" hint="Two for zero-downtime restarts.">
-                <Select id="rep" value={config.replicas} onChange={(e) => set('replicas', Number(e.target.value) as Replicas)}>
-                  <option value={1}>1</option>
-                  <option value={2}>2</option>
-                </Select>
-              </Field>
+              {config.kind === 'web' && (
+                <Field label="Instances" htmlFor="rep" hint="Two for zero-downtime restarts.">
+                  <Select id="rep" value={config.replicas} onChange={(e) => set('replicas', Number(e.target.value) as Replicas)}>
+                    <option value={1}>1</option>
+                    <option value={2}>2</option>
+                  </Select>
+                </Field>
+              )}
             </div>
           </details>
         </CardBody>
@@ -512,27 +561,29 @@ export function Confirm({
               { key: 'Repository', value: <RepoLink repo={repo.fullName} /> },
               { key: 'Branch', value: <BranchLink repo={repo.fullName} branch={repo.defaultBranch} /> },
               ...(config.rootDir ? [{ key: 'Root folder', value: <span className="mono">/{config.rootDir}</span> }] : []),
-              {
-                key: 'Address',
-                value: (
-                  <span className="mono">
-                    https://{config.name}.{meta.baseDomain}
-                  </span>
-                ),
-              },
+              config.kind === 'job'
+                ? { key: 'Runs', value: `${describeSchedule(config.schedule)} · limit ${limitLabel(config.timeoutMinutes)}` }
+                : {
+                    key: 'Address',
+                    value: (
+                      <span className="mono">
+                        https://{config.name}.{meta.baseDomain}
+                      </span>
+                    ),
+                  },
               { key: 'Build', value: `${builder}${plan ? ` · ${plan.framework}` : ''}` },
               ...(config.builder !== 'dockerfile' && config.buildCommand ? [{ key: 'Build command', value: <span className="mono">{config.buildCommand}</span> }] : []),
-              ...(config.builder === 'buildpacks' && config.startCommand ? [{ key: 'Start command', value: <span className="mono">{config.startCommand}</span> }] : []),
+              ...(config.builder === 'buildpacks' && config.startCommand ? [{ key: config.kind === 'job' ? 'Command' : 'Start command', value: <span className="mono">{config.startCommand}</span> }] : []),
               ...(config.builder === 'static' ? [{ key: 'Output folder', value: <span className="mono">{config.outputDir || 'dist'}</span> }] : []),
-              { key: 'Port · health', value: <span className="mono">{config.port} · {config.healthPath || '/'}</span> },
-              { key: 'Size', value: `${cpuLabel[config.cpu] ?? config.cpu} · ${config.memoryMb >= 1024 ? `${config.memoryMb / 1024} GB` : `${config.memoryMb} MB`} · ${config.replicas} instance${config.replicas === 1 ? '' : 's'}` },
+              ...(config.kind === 'web' ? [{ key: 'Port · health', value: <span className="mono">{config.port} · {config.healthPath || '/'}</span> }] : []),
+              { key: 'Size', value: `${cpuLabel[config.cpu] ?? config.cpu} · ${config.memoryMb >= 1024 ? `${config.memoryMb / 1024} GB` : `${config.memoryMb} MB`}${config.kind === 'web' ? ` · ${config.replicas} instance${config.replicas === 1 ? '' : 's'}` : ' per run'}` },
               {
                 key: 'Add-ons',
                 value:
-                  config.wantDatabase || (config.requireAuth && meta.authGating) ? (
+                  config.wantDatabase || (config.kind === 'web' && config.requireAuth && meta.authGating) ? (
                     <span className="row row--wrap" style={{ gap: 6 }}>
                       {config.wantDatabase && <Chip tone="ok">Postgres</Chip>}
-                      {config.requireAuth && meta.authGating && <Chip tone="accent">Sign-in required</Chip>}
+                      {config.kind === 'web' && config.requireAuth && meta.authGating && <Chip tone="accent">Sign-in required</Chip>}
                     </span>
                   ) : (
                     <span className="dim">None. You can add Postgres, Redis, storage or sign-in later.</span>

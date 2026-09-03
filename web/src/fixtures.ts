@@ -2,7 +2,7 @@
 // and taken from the two apps that actually run on the sandbox, so stories
 // show what the platform looks like rather than lorem ipsum.
 
-import type { AllowRule, App, AuditEvent, DbResult, DbTable, Deployment, EgressConnection, EgressHost, EgressResult, EnvVar, LogLine, Meta, MetricRangeName, MetricsResult, Plan, Repo, StorageObject, User } from './api/types.ts'
+import type { AllowRule, App, AuditEvent, CronJob, CronRun, DbResult, DbTable, Deployment, EgressConnection, EgressHost, EgressResult, EnvVar, LogLine, Meta, MetricRangeName, MetricsResult, Plan, Repo, StorageObject, User } from './api/types.ts'
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 
@@ -124,6 +124,7 @@ export const echo: App = {
   id: 'a1',
   name: 'echo',
   url: 'https://echo.sandbox.fufild.com',
+  kind: 'web',
   ownerId: 'u1',
   ownerEmail: 'alex@fufild.com',
   repoId: 101,
@@ -182,7 +183,43 @@ export const hello: App = {
   }),
 }
 
-export const apps: App[] = [echo, hello]
+/** A job app: no address, its command runs every night. */
+export const salesSync: App = {
+  ...echo,
+  id: 'a3',
+  name: 'sales-sync',
+  url: '',
+  repoId: 3,
+  repoFullName: 'fufild/sales-sync',
+  framework: 'python',
+  builder: 'buildpacks',
+  buildCommand: '',
+  startCommand: 'python sync.py',
+  outputDir: '',
+  replicas: 0,
+  hasDatabase: true,
+  hasCache: false,
+  requireAuth: false,
+  hasStorage: false,
+  storageRetentionDays: 0,
+  kind: 'job',
+  job: {
+    name: 'run',
+    schedule: '0 2 * * *',
+    scheduleExpression: 'cron(0 2 * * ? *)',
+    scheduleText: 'every day at 02:00 UTC',
+    command: 'python sync.py',
+    timeoutMinutes: 60,
+    enabled: true,
+    createdBy: 'alex@fufild.com',
+    createdAt: minutesAgo(60 * 24 * 12),
+    updatedAt: minutesAgo(60 * 24 * 3),
+  },
+  latestDeployment: { ...liveDeployment, id: 'd4', appId: 'a3', number: 4, commitMessage: 'Fix date parsing for month boundaries' },
+}
+
+export const apps: App[] = [echo, hello, salesSync]
+
 
 export const envVars: EnvVar[] = [
   { key: 'DATABASE_URL', updatedBy: 'runway', updatedAt: minutesAgo(60 * 24 * 6) },
@@ -448,3 +485,42 @@ export function egressFor(range: MetricRangeName, seed = 3): EgressResult {
   ]
   return { range, start: new Date(start).toISOString(), end: new Date(end).toISOString(), enabled: true, taskIps: ['10.50.12.41', '10.50.44.7'], hosts, connections }
 }
+
+/** Scheduled jobs on echo: a nightly report and a paused sweep. */
+export const jobs: CronJob[] = [
+  {
+    name: 'nightly-report',
+    schedule: '0 2 * * *',
+    scheduleExpression: 'cron(0 2 * * ? *)',
+    scheduleText: 'every day at 02:00 UTC',
+    command: 'npm run report',
+    timeoutMinutes: 60,
+    enabled: true,
+    createdBy: 'alex@fufild.com',
+    createdAt: minutesAgo(60 * 24 * 9),
+    updatedAt: minutesAgo(60 * 24 * 2),
+  },
+  {
+    name: 'sweep',
+    schedule: 'every 15 minutes',
+    scheduleExpression: 'rate(15 minutes)',
+    scheduleText: 'every 15 minutes',
+    command: 'node scripts/sweep.js --dry-run',
+    timeoutMinutes: 15,
+    enabled: false,
+    createdBy: 'sam@fufild.com',
+    createdAt: minutesAgo(60 * 24 * 3),
+    updatedAt: minutesAgo(60 * 5),
+  },
+]
+
+export const jobRuns: CronRun[] = [
+  { taskId: '4f1c2a9e8b7d4c6e9a1b2c3d4e5f6a70', job: 'nightly-report', trigger: 'manual', triggeredBy: 'alex@fufild.com', status: 'running', exitCode: null, reason: '', startedAt: minutesAgo(2), stoppedAt: null },
+  { taskId: 'a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4', job: 'nightly-report', trigger: 'schedule', triggeredBy: 'scheduler', status: 'succeeded', exitCode: 0, reason: '', startedAt: minutesAgo(60 * 9 + 12), stoppedAt: minutesAgo(60 * 9 + 8) },
+  { taskId: '0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f', job: 'sweep', trigger: 'schedule', triggeredBy: 'scheduler', status: 'failed', exitCode: 1, reason: 'exited with code 1', startedAt: minutesAgo(60 * 5 + 30), stoppedAt: minutesAgo(60 * 5 + 29) },
+  { taskId: 'f0e1d2c3b4a5968778695a4b3c2d1e0f', job: 'nightly-report', trigger: 'schedule', triggeredBy: 'scheduler', status: 'timed_out', exitCode: null, reason: "runway: exceeded the job's 60-minute limit", startedAt: minutesAgo(60 * 33 + 12), stoppedAt: minutesAgo(60 * 32 + 12) },
+  { taskId: '1122334455667788990011223344556677'.slice(0, 32), job: 'nightly-report', trigger: 'schedule', triggeredBy: 'scheduler', status: 'succeeded', exitCode: 0, reason: '', startedAt: minutesAgo(60 * 57 + 12), stoppedAt: minutesAgo(60 * 57 + 9) },
+]
+
+/** sales-sync's runs: the app is the job, so every run is "run". */
+export const salesSyncRuns: CronRun[] = jobRuns.map((r) => ({ ...r, job: 'run' }))

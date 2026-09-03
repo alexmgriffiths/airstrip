@@ -106,6 +106,9 @@ jobs:
       - name: Deploy all stacks with the freshly pushed image
         env:
           IMAGE_TAG: ${{ github.sha }}
+          # Budget alarm recipients and line (repository variables; optional).
+          BUDGET_EMAILS: ${{ vars.BUDGET_EMAILS }}
+          BUDGET_MONTHLY_USD: ${{ vars.BUDGET_MONTHLY_USD }}
         run: cdk deploy --all --require-approval never --no-notices -a "go run ./cmd/infra/main.go"
 
   roll:

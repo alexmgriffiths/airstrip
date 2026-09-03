@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../../api/client'
 import type { LogLine } from '../../api/types'
 import { Button } from '../../ui/Button/Button'
-import { ErrorNote } from '../../ui/Feedback/Feedback'
+import { ErrorNote, Notice } from '../../ui/Feedback/Feedback'
 import { Switch } from '../../ui/Form/Switch'
 import { LogPanel } from '../../ui/LogPanel/LogPanel'
 import { useApp } from '../AppDetail'
@@ -11,6 +12,9 @@ const MAX_LINES = 2000
 
 export function Logs() {
   const { app } = useApp()
+  const [params] = useSearchParams()
+  // ?task=<id> shows one task's output (a scheduled job run) instead of the live stream.
+  const task = params.get('task')
   const [lines, setLines] = useState<LogLine[]>([])
   const [error, setError] = useState<string | null>(null)
   const [follow, setFollow] = useState(true)
@@ -19,6 +23,12 @@ export function Logs() {
 
   const fetchMore = useCallback(async () => {
     try {
+      if (task) {
+        const res = await api.logs(app.name, null, 1000, task)
+        setLines(res.lines)
+        setError(null)
+        return
+      }
       const res = await api.logs(app.name, since.current, 200)
       if (res.nextSince) since.current = res.nextSince
       if (res.lines.length) {
@@ -33,7 +43,7 @@ export function Logs() {
     } finally {
       setLoaded(true)
     }
-  }, [app.name])
+  }, [app.name, task])
 
   // Initial load, and reset when switching apps.
   useEffect(() => {
@@ -44,17 +54,22 @@ export function Logs() {
   }, [fetchMore])
 
   useEffect(() => {
-    if (!follow) return
+    if (!follow || task) return
     const id = window.setInterval(() => void fetchMore(), 4_000)
     return () => window.clearInterval(id)
-  }, [follow, fetchMore])
+  }, [follow, fetchMore, task])
 
   return (
     <div className="stack">
+      {task && (
+        <Notice tone="info">
+          Output of one job run (task <span className="mono">{task.slice(0, 8)}</span>). <Link to={`/apps/${app.name}/logs`}>Back to the live logs</Link>.
+        </Notice>
+      )}
       <div className="row row--between row--wrap">
-        <p className="muted small">Output from the running app, newest at the bottom.</p>
+        <p className="muted small">{task ? 'Everything this run wrote, oldest first.' : 'Output from the running app, newest at the bottom.'}</p>
         <div className="row">
-          <Switch checked={follow} onChange={setFollow} label={<span className="small">Follow</span>} />
+          {!task && <Switch checked={follow} onChange={setFollow} label={<span className="small">Follow</span>} />}
           <Button size="sm" onClick={() => void fetchMore()}>
             Refresh
           </Button>
@@ -66,8 +81,8 @@ export function Logs() {
       {error && <ErrorNote>{error}</ErrorNote>}
       <LogPanel
         lines={lines}
-        follow={follow}
-        live={follow}
+        follow={follow && !task}
+        live={follow && !task}
         maxHeight="min(70vh, 720px)"
         empty={loaded ? 'Nothing logged yet. Logs appear here once the app starts and writes to stdout.' : 'Loading…'}
       />

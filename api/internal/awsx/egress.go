@@ -3,7 +3,6 @@ package awsx
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -58,7 +57,9 @@ func (e *egressClient) RunningTaskIPs(ctx context.Context, cluster string) ([]Ta
 			return nil, err
 		}
 		for _, t := range out.Tasks {
-			svc := strings.TrimPrefix(aws.ToString(t.Group), "service:")
+			// Keyed by task definition family (= the service name), so one-off
+			// job tasks count toward their app as well as service tasks.
+			svc := familyOf(aws.ToString(t.TaskDefinitionArn))
 			for _, a := range t.Attachments {
 				for _, d := range a.Details {
 					if aws.ToString(d.Name) == "privateIPv4Address" && aws.ToString(d.Value) != "" {
