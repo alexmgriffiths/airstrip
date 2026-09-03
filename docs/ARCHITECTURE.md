@@ -166,7 +166,10 @@ reads those lines back with a filtered CloudWatch query once the build ends.
    rollout reuses it: app image tags are immutable, so a rebuild could only
    fail at the push.
 4. On build success (and Trivy pass) the control plane updates the app's
-   CloudFormation stack with the new image digest. ECS performs a rolling
+   CloudFormation stack with the new image digest. Before a first creation
+   of an app with storage, an empty bucket left behind by an earlier failed
+   attempt is removed (audited as `storage.orphan_removed`); a bucket with
+   files in it blocks the creation with a plain reason instead. ECS performs a rolling
    deployment with a circuit breaker; failure rolls back automatically.
 5. The UI polls deployment status and streams CloudWatch logs.
 

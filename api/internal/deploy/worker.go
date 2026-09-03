@@ -329,6 +329,9 @@ func (s *Service) startRollout(ctx context.Context, app domain.App, d domain.Dep
 	if err := stacktemplate.Validate(spec); err != nil {
 		return s.fail(ctx, d, err.Error())
 	}
+	if err := s.clearOrphanBucket(ctx, app); err != nil {
+		return s.fail(ctx, d, err.Error())
+	}
 	tmpl, err := stacktemplate.Render(spec)
 	if err != nil {
 		return s.fail(ctx, d, "render template: "+err.Error())
@@ -371,7 +374,13 @@ func (s *Service) pollRollout(ctx context.Context, app domain.App, d domain.Depl
 	case awsx.StackComplete:
 		return s.finishRollout(ctx, app, d, "Live")
 	case awsx.StackMissing:
-		return s.fail(ctx, d, "the stack was deleted during rollout")
+		// A first creation that failed is deleted by CloudFormation, often
+		// between two polls; the deleted stack still has the reason.
+		reason := s.aws.Stacks.LastFailure(ctx, s.stackName(app))
+		if reason == "" {
+			reason = "the stack was deleted during rollout"
+		}
+		return s.fail(ctx, d, humanFailure(reason))
 	default:
 		reason := st.Reason
 		if reason == "" {
@@ -397,6 +406,39 @@ func (s *Service) finishRollout(ctx context.Context, app domain.App, d domain.De
 	}
 	s.log.Info("deployment live", "app", app.Name, "deployment", d.Number, "url", s.AppURL(app))
 	s.notifyDeployment(ctx, app, d, notify.EventLive, "")
+	return nil
+}
+
+// clearOrphanBucket handles a bucket that exists before the app's stack
+// does. A first creation that failed part-way (the bucket is made, then a
+// later call on it is refused) leaves the bucket behind, and CloudFormation
+// then refuses to create "a resource that already exists" forever. An empty
+// leftover is removed; one with files in it (a kept-forever bucket from an
+// earlier app of the same name) is not touched.
+func (s *Service) clearOrphanBucket(ctx context.Context, app domain.App) error {
+	if !app.HasStorage || s.aws.Buckets == nil {
+		return nil
+	}
+	st, err := s.aws.Stacks.Status(ctx, s.stackName(app))
+	if err != nil || st.State != awsx.StackMissing {
+		return err
+	}
+	bucket := stacktemplate.BucketName(s.cfg.PlatformName, app.Name, s.cfg.AWSAccountID)
+	exists, empty, err := s.aws.Buckets.Empty(ctx, bucket)
+	if err != nil {
+		return fmt.Errorf("check storage bucket: %w", err)
+	}
+	if !exists {
+		return nil
+	}
+	if !empty {
+		return fmt.Errorf("a storage bucket named %s already exists and has files in it (kept from an earlier app with this name), so the app's stack cannot be created. An admin can empty or remove that bucket, or the app can use a different name", bucket)
+	}
+	if err := s.aws.Buckets.EmptyAndDelete(ctx, bucket); err != nil {
+		return fmt.Errorf("remove leftover storage bucket: %w", err)
+	}
+	s.log.Info("removed empty leftover bucket before stack creation", "app", app.Name, "bucket", bucket)
+	s.audit(ctx, domain.User{}, "storage.orphan_removed", &app, map[string]any{"bucket": bucket})
 	return nil
 }
 
@@ -472,6 +514,10 @@ func humanFailure(reason string) string {
 		return "The new version never became healthy (health checks failed), so it was rolled back. Check the app listens on $PORT and answers the health path."
 	case strings.Contains(reason, "Priority"):
 		return "Listener rule priority conflict: " + reason
+	case strings.Contains(reason, "not authorized to perform"):
+		return "The platform's stack role is missing a permission; an admin needs to fix the platform, not the app: " + reason
+	case strings.Contains(reason, "Validation failed"):
+		return "CloudFormation rejected the app's stack before creating anything (usually a resource that already exists). " + reason
 	}
 	return reason
 }

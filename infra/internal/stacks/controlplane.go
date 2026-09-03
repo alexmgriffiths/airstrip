@@ -348,6 +348,13 @@ func newAppStackRole(stack awscdk.Stack, core config.CoreConfig) awsiam.Role {
 				}),
 			),
 		}),
+		// DescribeLogGroups cannot be scoped to a group; CloudFormation's
+		// pre-creation validation uses it to check the log group does not
+		// already exist.
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("logs:DescribeLogGroups"),
+			Resources: jsii.Strings("*"),
+		}),
 		// Per-app S3 buckets.
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions: jsii.Strings(

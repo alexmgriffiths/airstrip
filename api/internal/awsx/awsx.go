@@ -269,9 +269,34 @@ type Stacks interface {
 	Deploy(ctx context.Context, name, template, roleArn string, tags map[string]string) (changed bool, err error)
 	Status(ctx context.Context, name string) (StackStatus, error)
 	Delete(ctx context.Context, name string) error
+	// LastFailure is why the most recently deleted stack of this name
+	// failed, for a first creation that CloudFormation cleaned up between
+	// two polls. "" when there is no such stack or no failure on record.
+	LastFailure(ctx context.Context, name string) string
 }
 
 type stackClient struct{ c *cloudformation.Client }
+
+func (s *stackClient) LastFailure(ctx context.Context, name string) string {
+	// ListStacks is newest-first and includes deleted stacks for 90 days.
+	in := &cloudformation.ListStacksInput{StackStatusFilter: []cfntypes.StackStatus{cfntypes.StackStatusDeleteComplete}}
+	for page := 0; page < 20; page++ {
+		out, err := s.c.ListStacks(ctx, in)
+		if err != nil {
+			return ""
+		}
+		for _, st := range out.StackSummaries {
+			if aws.ToString(st.StackName) == name {
+				return s.failureReason(ctx, aws.ToString(st.StackId))
+			}
+		}
+		if out.NextToken == nil {
+			break
+		}
+		in.NextToken = out.NextToken
+	}
+	return ""
+}
 
 func (s *stackClient) Deploy(ctx context.Context, name, template, roleArn string, tags map[string]string) (bool, error) {
 	var cfTags []cfntypes.Tag

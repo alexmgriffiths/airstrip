@@ -403,11 +403,28 @@ func (b *fakeBuild) Get(context.Context, string) (awsx.BuildResult, error) { ret
 func (b *fakeBuild) Stop(context.Context, string) error                    { return nil }
 
 type fakeStacks struct {
-	deployed  []string
-	templates []string
-	changed   bool
-	status    awsx.StackStatus
-	deleted   []string
+	deployed    []string
+	templates   []string
+	changed     bool
+	status      awsx.StackStatus
+	deleted     []string
+	lastFailure string
+}
+
+func (s *fakeStacks) LastFailure(context.Context, string) string { return s.lastFailure }
+
+type fakeBuckets struct {
+	exists, empty bool
+	deleted       []string
+}
+
+func (b *fakeBuckets) EmptyAndDelete(_ context.Context, name string) error {
+	b.deleted = append(b.deleted, name)
+	b.exists = false
+	return nil
+}
+func (b *fakeBuckets) Empty(context.Context, string) (bool, bool, error) {
+	return b.exists, b.empty, nil
 }
 
 func (s *fakeStacks) Deploy(_ context.Context, name, template, _ string, _ map[string]string) (bool, error) {
@@ -1226,5 +1243,57 @@ func TestDeployReusesImageAlreadyBuiltForCommit(t *testing.T) {
 	h.svc.tick(ctx)
 	if d := h.latest(t, app.ID); d.RolloutStatus != domain.PhaseRunning || len(h.stacks.deployed) != 1 {
 		t.Fatalf("rollout should start from the reused image: %+v", d)
+	}
+}
+
+// A bucket left behind by a failed first creation is removed before the
+// stack is created again; one with files in it is never touched.
+func TestOrphanBucketClearedBeforeFirstStackCreation(t *testing.T) {
+	h := newHarness(t)
+	buckets := &fakeBuckets{exists: true, empty: true}
+	h.clients.Buckets = buckets
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	_ = h.store.SetAppStorage(ctx, app.ID, true, 90)
+	h.stacks.status = awsx.StackStatus{State: awsx.StackMissing}
+	h.images.digest = "sha256:img"
+	h.svc.tick(ctx) // build skipped: image exists
+	h.svc.tick(ctx) // rollout: clears the leftover, then deploys
+	if len(buckets.deleted) != 1 || len(h.stacks.deployed) != 1 {
+		t.Fatalf("leftover bucket should be removed then the stack created: deleted=%v deployed=%v", buckets.deleted, h.stacks.deployed)
+	}
+	if !hasAction(h.auditActions(), "storage.orphan_removed") {
+		t.Fatal("removal must be audited")
+	}
+
+	// Files in it: refuse, in plain words.
+	h2 := newHarness(t)
+	h2.clients.Buckets = &fakeBuckets{exists: true, empty: false}
+	app2 := h2.createApp(t, false)
+	_ = h2.store.SetAppStorage(ctx, app2.ID, true, 0)
+	h2.stacks.status = awsx.StackStatus{State: awsx.StackMissing}
+	h2.images.digest = "sha256:img"
+	h2.svc.tick(ctx)
+	h2.svc.tick(ctx)
+	d := h2.latest(t, app2.ID)
+	if d.Status() != domain.StatusFailed || !strings.Contains(d.StackEvent, "has files in it") || len(h2.stacks.deployed) != 0 {
+		t.Fatalf("non-empty bucket must block with a reason: %+v", d)
+	}
+}
+
+// A stack that vanished between two polls reports why it failed.
+func TestMissingStackReportsLastFailure(t *testing.T) {
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.images.digest = "sha256:img"
+	h.svc.tick(ctx)
+	h.svc.tick(ctx)
+	h.stacks.status = awsx.StackStatus{State: awsx.StackMissing}
+	h.stacks.lastFailure = "Bucket: Resource handler returned message: User: x is not authorized to perform: s3:PutBucketCORS"
+	h.svc.tick(ctx)
+	d := h.latest(t, app.ID)
+	if d.Status() != domain.StatusFailed || !strings.Contains(d.StackEvent, "missing a permission") || !strings.Contains(d.StackEvent, "s3:PutBucketCORS") {
+		t.Fatalf("reason: %+v", d)
 	}
 }

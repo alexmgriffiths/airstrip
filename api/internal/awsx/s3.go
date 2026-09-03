@@ -10,14 +10,28 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// Buckets removes app buckets that CloudFormation retained.
+// Buckets removes app buckets that CloudFormation retained or left behind.
 type Buckets interface {
 	// EmptyAndDelete deletes every object then the bucket. Missing bucket is
 	// not an error.
 	EmptyAndDelete(ctx context.Context, name string) error
+	// Empty reports whether the bucket exists and, if so, whether it holds
+	// no objects, versions or delete markers.
+	Empty(ctx context.Context, name string) (exists, empty bool, err error)
 }
 
 type bucketClient struct{ c *s3.Client }
+
+func (b *bucketClient) Empty(ctx context.Context, name string) (bool, bool, error) {
+	out, err := b.c.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: aws.String(name), MaxKeys: aws.Int32(1)})
+	if err != nil {
+		if strings.Contains(err.Error(), "NoSuchBucket") || strings.Contains(err.Error(), "NotFound") {
+			return false, false, nil
+		}
+		return false, false, err
+	}
+	return true, len(out.Versions) == 0 && len(out.DeleteMarkers) == 0, nil
+}
 
 func (b *bucketClient) EmptyAndDelete(ctx context.Context, name string) error {
 	// App buckets are versioned, so every version and every delete marker
