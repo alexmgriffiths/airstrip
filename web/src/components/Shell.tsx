@@ -1,5 +1,5 @@
 import { Outlet, useLocation } from 'react-router-dom'
-import { SandboxBanner, TopBar, type Crumb } from '../ui/TopBar/TopBar'
+import { TopBar, type Crumb } from '../ui/TopBar/TopBar'
 import { useSession } from './Session'
 
 /** Breadcrumbs are derived from the URL, so every route gets them for free. */
@@ -18,7 +18,6 @@ export function Shell() {
   return (
     <>
       <TopBar crumbs={crumbsFor(pathname)} stage={meta.stage} user={me} onSignOut={() => void signOut()} />
-      <SandboxBanner />
       <main className="grow" style={{ display: 'flex', flexDirection: 'column' }}>
         <Outlet />
       </main>

@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import * as fx from '../../fixtures'
 import { Tabs } from '../Tabs/Tabs'
-import { SandboxBanner, TopBar } from './TopBar'
+import { TopBar } from './TopBar'
 
 const meta = {
   title: 'Navigation/TopBar',
@@ -18,11 +18,10 @@ export const Home: Story = { args: { crumbs: [] } }
 export const Member: Story = { args: { user: fx.member, crumbs: [{ label: 'New app' }] } }
 export const DeepCrumb: Story = { args: { crumbs: [{ label: 'echo', to: '/apps/echo' }, { label: 'Settings' }] } }
 
-export const WithBannerAndTabs: Story = {
+export const WithTabs: Story = {
   render: (args) => (
     <>
       <TopBar {...args} />
-      <SandboxBanner />
       <Tabs
         bleed
         ariaLabel="App sections"

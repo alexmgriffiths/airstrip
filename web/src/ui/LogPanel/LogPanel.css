@@ -34,7 +34,7 @@
   background: var(--term-ink);
   opacity: 0.7;
   margin: 2px 0 0 76px;
-  animation: logpanel-cursor 1s steps(2, end) infinite;
+  animation: logpanel-cursor 0.6s steps(2, end) infinite;
 }
 @keyframes logpanel-cursor {
   50% {

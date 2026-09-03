@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom'
 import './index.css'
+import { applyTheme, readTheme } from './lib/theme'
 import { RouteError } from './components/RouteError'
 import { SessionProvider } from './components/Session'
 import { Shell } from './components/Shell'
@@ -18,6 +19,9 @@ import { Overview } from './pages/app/Overview'
 import { Settings } from './pages/app/Settings'
 import { Storage } from './pages/app/Storage'
 import { ToastProvider } from './ui/Toast/Toast'
+
+// Before the first paint, so a remembered choice never flashes the other theme.
+applyTheme(readTheme())
 
 const router = createBrowserRouter([
   {

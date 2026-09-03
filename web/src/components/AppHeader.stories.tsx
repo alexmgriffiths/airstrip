@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import * as fx from '../fixtures'
 import { Tabs } from '../ui/Tabs/Tabs'
-import { SandboxBanner, TopBar } from '../ui/TopBar/TopBar'
+import { TopBar } from '../ui/TopBar/TopBar'
 import { AppHeader } from './AppHeader'
 
 const meta = {
@@ -27,7 +27,6 @@ export const FullChrome: Story = {
   render: (args) => (
     <>
       <TopBar crumbs={[{ label: args.app.name }]} stage="sandbox" user={fx.admin} onSignOut={() => {}} />
-      <SandboxBanner />
       <AppHeader {...args} />
       <Tabs
         bleed

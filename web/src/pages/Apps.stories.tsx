@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import * as fx from '../fixtures'
-import { SandboxBanner, TopBar } from '../ui/TopBar/TopBar'
+import { TopBar } from '../ui/TopBar/TopBar'
 import { Button } from '../ui/Button/Button'
 import { AppsBoard } from './Apps'
 
@@ -12,7 +12,6 @@ const meta = {
   render: (args) => (
     <>
       <TopBar crumbs={[]} stage="sandbox" user={fx.admin} onSignOut={() => {}} />
-      <SandboxBanner />
       <div className="page">
         <div className="page-head">
           <div>

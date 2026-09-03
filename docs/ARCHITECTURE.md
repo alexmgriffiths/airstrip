@@ -189,7 +189,7 @@ enumerated rather than wildcarded:
 - Egress only via NAT. Ingress only via the ALB over HTTPS.
 - CloudWatch logs with fixed retention. ALB access logs to S3.
 - Every user action lands in `audit_log`.
-- The UI shows a persistent "sandbox, not for production data" banner.
+- The UI labels the stage ("sandbox" chip in the top bar). The "not for production data" banner was removed on 2026-09-02 pending a production-readiness review of the account.
 
 ## Naming
 

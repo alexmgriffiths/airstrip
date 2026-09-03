@@ -79,22 +79,6 @@ a.topbar__crumb:hover {
   white-space: nowrap;
 }
 
-.sandbox-banner {
-  background: var(--warn-soft);
-  color: var(--ink);
-  font-size: var(--fs-xs);
-  letter-spacing: 0.02em;
-  text-align: center;
-  padding: 4px var(--gutter);
-  border-bottom: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
-  display: flex;
-  justify-content: center;
-  gap: 6px;
-}
-.sandbox-banner strong {
-  color: var(--warn);
-  font-weight: 600;
-}
 
 @media (max-width: 640px) {
   .topbar__email,

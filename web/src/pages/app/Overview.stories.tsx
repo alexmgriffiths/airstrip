@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { AppHeader } from '../../components/AppHeader'
 import * as fx from '../../fixtures'
 import { Tabs } from '../../ui/Tabs/Tabs'
-import { SandboxBanner, TopBar } from '../../ui/TopBar/TopBar'
+import { TopBar } from '../../ui/TopBar/TopBar'
 import { OverviewBody } from './Overview'
 
 const meta = {
@@ -13,7 +13,6 @@ const meta = {
   render: (args) => (
     <>
       <TopBar crumbs={[{ label: args.app.name }]} stage="sandbox" user={fx.admin} onSignOut={() => {}} />
-      <SandboxBanner />
       <AppHeader app={args.app} onDeploy={() => {}} />
       <Tabs
         bleed

@@ -4,6 +4,7 @@ import type { User } from '../../api/types'
 import { Button } from '../Button/Button'
 import { Chip } from '../Chip/Chip'
 import { Avatar, Wordmark } from '../Identity/Identity'
+import { ThemeToggle } from '../ThemeToggle/ThemeToggle'
 import './TopBar.css'
 
 export type Crumb = { label: string; to?: string }
@@ -58,6 +59,7 @@ export function TopBar({
               Admin
             </NavLink>
           )}
+          <ThemeToggle />
           <span className="topbar__user" title={user.email}>
             <Avatar name={user.name || user.email} />
             <span className="topbar__email">{user.email}</span>
@@ -68,16 +70,5 @@ export function TopBar({
         </div>
       </div>
     </header>
-  )
-}
-
-/** The persistent guardrail. Always rendered under the top bar. */
-export function SandboxBanner() {
-  return (
-    <div className="sandbox-banner" role="note">
-      <strong>Sandbox</strong>
-      <span aria-hidden="true">·</span>
-      <span>not for production data</span>
-    </div>
   )
 }

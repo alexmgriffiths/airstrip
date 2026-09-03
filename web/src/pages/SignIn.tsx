@@ -29,7 +29,6 @@ export function SignIn({ meta }: { meta: Meta }) {
           {meta.stage && (
             <div className="signin__stage">
               <Chip mono>{meta.stage}</Chip>
-              <span className="dim small">not for production data</span>
             </div>
           )}
         </CardBody>
