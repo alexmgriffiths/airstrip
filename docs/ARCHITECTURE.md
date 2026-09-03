@@ -128,6 +128,12 @@ flight.
 
 ### `builder/` — build execution (CodeBuild)
 
+Buildpack builds keep their layer cache (installed `node_modules`, package
+manager caches) in a per-app prefix of the build stack's cache bucket,
+restored before `pack build` and saved after a successful one, so a rebuild
+on any host starts warm; entries expire after 30 days. Dockerfile builds use
+their own layers.
+
 `buildspec.yml` clones the exact commit with a one-hour installation token
 (read from SSM, never a plaintext env var), builds with `docker build` or
 `pack build` (builders and run images from the ECR mirror `runway/mirror`,

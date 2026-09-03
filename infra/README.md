@@ -22,7 +22,7 @@ no Redis, no per-tenant placeholders, plus four new stacks (`oidc`,
 | `runway-sandbox-billing` | Monthly cost budget + SNS topic `runway-sandbox-billing`; alerts at 50%, 80%, forecast 100%, actual 100%. Emails from `BUDGET_EMAILS` are subscribed (each must click the confirmation mail once) |
 | `runway-sandbox-bastion` | AL2023 `t4g.micro`, SSM Session Manager only, developer IAM group for DB tunnels |
 | `runway-sandbox-oidc` | GitHub OIDC provider and `GitHubActions-runway-sandbox` role for this repo's CI |
-| `runway-sandbox-build` | CodeBuild project running `builder/buildspec.yml`, its role (push to `runway/*` ECR, read build tokens), log group, and the `runway/control-plane` ECR repo |
+| `runway-sandbox-build` | CodeBuild project running `builder/buildspec.yml`, its role (push to `runway/*` ECR, read build tokens), log group, a per-app buildpack cache bucket (30-day expiry), and the `runway/control-plane` ECR repo |
 | `runway-sandbox-dex` | Dex OIDC broker (Fargate) at `dex.sandbox.fufild.com` (rule priority 2), federating to Google. Cloud Map registered for in-VPC gRPC (reachable only from the control plane's security group; the rule is added by the control-plane stack), a retained Secrets Manager client secret, in-memory storage. Its `runway/dex` ECR image is created and pushed by CI, not CDK |
 | `runway-sandbox-control-plane` | Fargate service at `runway.sandbox.fufild.com` (rule priority 1), enumerated task role, and the `runway-sandbox-app-stack-role` CloudFormation service role used for per-app stacks |
 

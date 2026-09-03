@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsecr"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsiam"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awss3"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
 	"gopkg.in/yaml.v3"
@@ -112,6 +113,21 @@ func NewBuildStack(scope constructs.Construct, id string, props *BuildStackProps
 		),
 	}))
 
+	// Buildpack layer cache (node_modules, package caches) per app, synced
+	// in before pack runs and back out after, so a rebuild on any host
+	// starts warm. Stale caches expire; losing one only costs a slow build.
+	cacheBucket := awss3.NewBucket(stack, jsii.String("BuildCache"), &awss3.BucketProps{
+		BlockPublicAccess: awss3.BlockPublicAccess_BLOCK_ALL(),
+		Encryption:        awss3.BucketEncryption_S3_MANAGED,
+		EnforceSSL:        jsii.Bool(true),
+		RemovalPolicy:     awscdk.RemovalPolicy_DESTROY,
+		AutoDeleteObjects: jsii.Bool(true),
+		LifecycleRules: &[]*awss3.LifecycleRule{{
+			Expiration: awscdk.Duration_Days(jsii.Number(30)),
+		}},
+	})
+	cacheBucket.GrantReadWrite(role, nil)
+
 	project := awscodebuild.NewProject(stack, jsii.String("Project"), &awscodebuild.ProjectProps{
 		ProjectName: jsii.String(props.Core.AppName + "-" + props.Core.Stage + "-build"),
 		Description: jsii.String("Builds app images for " + props.Core.AppName + " (buildpacks or Dockerfile), scans them, pushes to ECR"),
@@ -121,6 +137,9 @@ func NewBuildStack(scope constructs.Construct, id string, props *BuildStackProps
 			BuildImage:  awscodebuild.LinuxBuildImage_STANDARD_7_0(),
 			ComputeType: awscodebuild.ComputeType_MEDIUM,
 			Privileged:  jsii.Bool(true), // docker daemon for pack / docker build
+			EnvironmentVariables: &map[string]*awscodebuild.BuildEnvironmentVariable{
+				"BUILD_CACHE_BUCKET": {Value: cacheBucket.BucketName()},
+			},
 		},
 		Timeout:              awscdk.Duration_Minutes(jsii.Number(30)),
 		QueuedTimeout:        awscdk.Duration_Minutes(jsii.Number(30)),

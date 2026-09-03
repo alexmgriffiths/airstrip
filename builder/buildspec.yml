@@ -104,14 +104,28 @@ phases:
                 [[ "$k" == BP_* ]] && PACK_ENV_ARGS+=(--env "$k=$v")
               done < <(env)
             fi
+            # The buildpacks' layer cache (installed node_modules, the npm
+            # cache) lives in S3 per app: restored before the build, saved
+            # after a successful one. A cold cache only means a slower build.
+            CACHE_DIR=/pack-cache/${RUNWAY_APP:-app}
+            mkdir -p "${CACHE_DIR}"
+            if [[ -n "${BUILD_CACHE_BUCKET:-}" ]]; then
+              aws s3 sync "s3://${BUILD_CACHE_BUCKET}/${RUNWAY_APP:-app}/" "${CACHE_DIR}" --quiet --no-progress || echo "build cache: none yet"
+              echo "build cache: $(du -sh "${CACHE_DIR}" | cut -f1) restored"
+            fi
             pack build "${IMAGE_TAG}" \
               --path "${CONTEXT}" \
               --builder "${BUILDER_IMAGE}" \
               --run-image "${RUN_IMAGE}" \
               --trust-builder \
               --pull-policy if-not-present \
+              --cache "type=build;format=bind;source=${CACHE_DIR}" \
               --env "PORT=${IMAGE_PORT}" \
               "${PACK_ENV_ARGS[@]}"
+            if [[ -n "${BUILD_CACHE_BUCKET:-}" ]]; then
+              aws s3 sync "${CACHE_DIR}" "s3://${BUILD_CACHE_BUCKET}/${RUNWAY_APP:-app}/" --delete --quiet --no-progress || echo "build cache: not saved"
+              echo "build cache: $(du -sh "${CACHE_DIR}" | cut -f1) saved"
+            fi
             ;;
           *)
             echo "unknown BUILDER=${BUILDER}" >&2; exit 2
