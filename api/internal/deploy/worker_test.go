@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"runway/api/internal/awsx"
@@ -258,6 +259,17 @@ func (f *fakeStore) Audit(_ context.Context, ev domain.AuditEvent) error {
 	f.audit = append(f.audit, ev)
 	return nil
 }
+func (f *fakeStore) SetAppIcon(context.Context, string, []byte, string) error { return nil }
+
+func (f *fakeStore) SetAppConfigManaged(_ context.Context, id string, keys []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a := f.apps[id]
+	a.ConfigManaged = keys
+	f.apps[id] = a
+	return nil
+}
+
 func (f *fakeStore) ListCronJobs(_ context.Context, appID string) ([]domain.CronJob, error) {
 	var out []domain.CronJob
 	for _, j := range f.jobs {
@@ -274,6 +286,7 @@ func (f *fakeStore) ListAllowlist(context.Context) ([]domain.AllowRule, error) {
 
 type fakeGitHub struct {
 	tokens int
+	fsys   fs.FS // the repo snapshot, when a test wants runway.json read
 }
 
 func (g *fakeGitHub) Configured() bool                               { return true }
@@ -288,8 +301,18 @@ func (g *fakeGitHub) BranchHead(context.Context, int64, string, string) (ghapp.H
 	return ghapp.Head{SHA: "abc123", Message: "hello"}, nil
 }
 func (g *fakeGitHub) SnapshotFS(context.Context, int64, string, string, string) (fs.FS, error) {
+	if g.fsys != nil {
+		return g.fsys, nil
+	}
 	return nil, errors.New("not used")
 }
+func (g *fakeGitHub) ReadFile(_ context.Context, _ int64, _, _, path string) ([]byte, error) {
+	if g.fsys != nil {
+		return fs.ReadFile(g.fsys, path)
+	}
+	return nil, errors.New("not found")
+}
+
 func (g *fakeGitHub) FreshInstallationToken(context.Context, int64) (string, error) {
 	g.tokens++
 	return "ghs_token", nil
@@ -855,5 +878,80 @@ func TestJobAppDeploysHeadless(t *testing.T) {
 		if !strings.Contains(tmpl, want) {
 			t.Fatalf("web app template missing %s", want)
 		}
+	}
+}
+
+// runway.json at the deployed commit is applied before the build starts: the
+// keys it names are changed and recorded as owned by the file; the rest of
+// the app is left alone, and the build uses the new settings.
+func TestRepoConfigAppliedOnBuild(t *testing.T) {
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.gh.fsys = fstest.MapFS{"runway.json": {Data: []byte(`{
+		"build": {"buildCommand": "npm run build:prod"},
+		"deploy": {"cpu": 512, "memoryMb": 1024, "requireSignIn": true, "colour": "blue"},
+		"addons": {"redis": true}
+	}`)}}
+
+	h.svc.tick(ctx) // build start applies the file first
+	got, _ := h.store.GetAppByID(ctx, app.ID)
+	if got.CPU != 512 || got.BuildCommand != "npm run build:prod" || !got.HasCache {
+		t.Fatalf("settings not applied: cpu=%d build=%q redis=%v", got.CPU, got.BuildCommand, got.HasCache)
+	}
+	if got.RequireAuth {
+		t.Fatal("sign-in must not turn on while gating is unavailable")
+	}
+	if got.MemoryMB != 1024 || got.Replicas != app.Replicas || got.HealthPath != app.HealthPath {
+		t.Fatal("keys the file does not mention must not change")
+	}
+	want := map[string]bool{"buildCommand": true, "cpu": true, "memoryMb": true, "redis": true}
+	for _, k := range got.ConfigManaged {
+		delete(want, k)
+	}
+	if len(want) != 0 || len(got.ConfigManaged) != 4 {
+		t.Fatalf("managed keys: %v", got.ConfigManaged)
+	}
+	if env := h.build.started[0]; env["BP_NODE_RUN_SCRIPTS"] != "build:prod" {
+		t.Fatalf("build must use the applied command: %v", env)
+	}
+	var applied *domain.AuditEvent
+	for i := range h.store.audit {
+		if h.store.audit[i].Action == "config.apply" {
+			applied = &h.store.audit[i]
+		}
+	}
+	if applied == nil || !strings.Contains(applied.Detail["warnings"].(string), `unknown key "colour"`) || !strings.Contains(applied.Detail["warnings"].(string), "requireSignIn") {
+		t.Fatalf("audit: %+v", applied)
+	}
+
+	// The file removed: the keys stop being owned, the values stay.
+	h.gh.fsys = fstest.MapFS{}
+	h.build.result = awsx.BuildResult{Status: awsx.BuildSucceeded}
+	h.images.digest = "sha256:feed"
+	h.svc.tick(ctx)
+	h.svc.tick(ctx)
+	h.stacks.status = awsx.StackStatus{State: awsx.StackComplete, Raw: "CREATE_COMPLETE"}
+	h.svc.tick(ctx)
+	if _, err := h.svc.Trigger(ctx, got, domain.TriggerManual, "alex", "def456", "again", ""); err != nil {
+		t.Fatal(err)
+	}
+	h.svc.tick(ctx)
+	got, _ = h.store.GetAppByID(ctx, app.ID)
+	if len(got.ConfigManaged) != 0 || got.CPU != 512 {
+		t.Fatalf("after file removed: managed=%v cpu=%d", got.ConfigManaged, got.CPU)
+	}
+}
+
+// An impossible size in the file costs the size, not the whole file.
+func TestRepoConfigBadSizeKeepsTheRest(t *testing.T) {
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.gh.fsys = fstest.MapFS{"runway.json": {Data: []byte(`{"deploy": {"cpu": 1024}, "addons": {"redis": true}}`)}}
+	h.svc.tick(ctx)
+	got, _ := h.store.GetAppByID(ctx, app.ID)
+	if got.CPU != app.CPU || !got.HasCache || len(got.ConfigManaged) != 1 || got.ConfigManaged[0] != "redis" {
+		t.Fatalf("cpu=%d redis=%v managed=%v", got.CPU, got.HasCache, got.ConfigManaged)
 	}
 }

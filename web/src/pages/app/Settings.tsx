@@ -6,6 +6,7 @@ import { AddOnsSection, BuildSection, DangerSection, GeneralSection, Notificatio
 import { useSession } from '../../components/Session'
 import { usePoll } from '../../lib/usePoll'
 import { SideIndex } from '../../ui/SideIndex/SideIndex'
+import { Notice } from '../../ui/Feedback/Feedback'
 import { useToast } from '../../ui/Toast/Toast'
 import { useApp } from '../AppDetail'
 import '../../components/settings/Settings.css'
@@ -62,6 +63,11 @@ export function Settings() {
     <div className="settings">
       <SideIndex items={index} />
       <div className="settings__sections">
+        {app.managedByConfig.length > 0 && (
+          <Notice tone="accent">
+            <b>runway.json</b> in the repository sets {app.managedByConfig.join(', ')} on every deployment. To change those, edit the file and push; changes made here are overwritten by the next deploy. Everything else is yours.
+          </Notice>
+        )}
         <GeneralSection app={app} onSave={save} />
         <BuildSection app={app} onSave={save} />
         {!isJob && <SignInSection app={app} gating={meta.authGating} onSave={save} />}

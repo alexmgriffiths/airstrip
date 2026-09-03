@@ -19,7 +19,7 @@ export function AppCard({ app, showOwner }: { app: App; showOwner?: boolean }) {
   return (
     <div className="appcard" onClick={() => navigate(`/apps/${app.name}`)}>
       <div className="appcard__top">
-        <FrameworkGlyph framework={app.framework} />
+        <FrameworkGlyph framework={app.framework} label={app.name} iconUrl={app.hasIcon ? `/api/v1/apps/${app.name}/icon?v=${encodeURIComponent(app.updatedAt)}` : undefined} />
         <div className="appcard__id">
           <Link to={`/apps/${app.name}`} className="appcard__name appcard__stretch" aria-label={`${app.name}, ${d ? d.status : 'not deployed'}`} onClick={(e) => e.stopPropagation()}>
             {app.name}

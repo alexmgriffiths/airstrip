@@ -45,7 +45,7 @@ export function AppHeader({
       <div className="apphead__inner">
         <div className="apphead__row">
           <div className="apphead__id">
-            <FrameworkGlyph framework={app.framework} />
+            <FrameworkGlyph framework={app.framework} label={app.name} iconUrl={app.hasIcon ? `/api/v1/apps/${app.name}/icon?v=${encodeURIComponent(app.updatedAt)}` : undefined} />
             <div className="apphead__text">
               <h1 className="apphead__name">
                 {app.name}

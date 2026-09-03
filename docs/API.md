@@ -70,6 +70,18 @@ type Plan = {
   notes: string[];           // human-readable reasons for the choices
   headSha: string;
   headMessage: string;
+  config: RunwayConfig | null; // the repo's runway.json, read and validated; see docs/RUNWAY_JSON.md
+};
+
+type RunwayConfig = {
+  // Each key present only when the file set it and the value was valid.
+  kind?: "web" | "job"; builder?: string; buildCommand?: string; outputDir?: string; startCommand?: string; port?: number; healthPath?: string;
+  cpu?: number; memoryMb?: number; replicas?: number; requireSignIn?: boolean;
+  database?: boolean; redis?: boolean; storage?: boolean; storageRetentionDays?: number;
+  schedule?: string; timeoutMinutes?: number;
+  jobs?: { name: string; schedule: string; command: string; timeoutMinutes?: number }[];
+  applied: string[];   // plain-words list of what the file set
+  warnings: string[];  // what it tried to set and could not
 };
 ```
 
@@ -104,6 +116,8 @@ type App = {
   storageBucket?: string;
   kind: "web" | "job";       // job: no address; the start command runs on a schedule and exits
   job?: CronJob;             // job apps only: the schedule, as the reserved job "run"
+  managedByConfig: string[]; // settings the repo's runway.json owns and re-applies on every deployment
+  hasIcon: boolean;          // the repo's favicon was found at the last build; GET /api/v1/apps/{name}/icon serves it
   status: "new" | "active" | "deleting";
   createdAt: string;
   updatedAt: string;
@@ -280,6 +294,9 @@ type CreateApp = {
   kind?: "web" | "job";     // default web
   schedule?: string;         // required for job: "every 15 minutes", "0 9 * * 1-5", rate(...) or cron(...)
   timeoutMinutes?: number;   // job apps: default 60, max 360
+  wantCache?: boolean;       // Redis sidecar from the start
+  wantStorage?: boolean; storageRetentionDays?: 0 | 30 | 90 | 365;
+  jobs?: { name: string; schedule: string; command: string; timeoutMinutes?: number }[]; // web apps: created before the first deployment
 };
 
 type EnvVar = { key: string; updatedBy: string; updatedAt: string };

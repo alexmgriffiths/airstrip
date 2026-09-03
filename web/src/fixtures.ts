@@ -2,7 +2,7 @@
 // and taken from the two apps that actually run on the sandbox, so stories
 // show what the platform looks like rather than lorem ipsum.
 
-import type { AllowRule, App, AuditEvent, CronJob, CronRun, DbResult, DbTable, Deployment, EgressConnection, EgressHost, EgressResult, EnvVar, LogLine, Meta, MetricRangeName, MetricsResult, Plan, Repo, StorageObject, User } from './api/types.ts'
+import type { AllowRule, App, AuditEvent, CronJob, CronRun, DbResult, DbTable, Deployment, EgressConnection, EgressHost, EgressResult, EnvVar, LogLine, Meta, MetricRangeName, MetricsResult, Plan, Repo, RunwayConfig, StorageObject, User } from './api/types.ts'
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 
@@ -125,6 +125,8 @@ export const echo: App = {
   name: 'echo',
   url: 'https://echo.sandbox.fufild.com',
   kind: 'web',
+  managedByConfig: [],
+  hasIcon: false,
   ownerId: 'u1',
   ownerEmail: 'alex@fufild.com',
   repoId: 101,
@@ -267,6 +269,7 @@ export const plan: Plan = {
   notes: ['Found next in package.json dependencies.', 'Buildpacks will install node_modules in place, which Next.js needs.'],
   headSha: 'a91c2ef7b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8',
   headMessage: 'Note the Firefox private-window edge case on the sign-in page',
+  config: null,
 }
 
 export const audit: AuditEvent[] = [
@@ -524,3 +527,20 @@ export const jobRuns: CronRun[] = [
 
 /** sales-sync's runs: the app is the job, so every run is "run". */
 export const salesSyncRuns: CronRun[] = jobRuns.map((r) => ({ ...r, job: 'run' }))
+
+/** What a repository's runway.json looks like once the control plane has read it. */
+export const runwayConfig: RunwayConfig = {
+  builder: 'buildpacks',
+  buildCommand: 'npm run build',
+  startCommand: 'npm start',
+  healthPath: '/healthz',
+  cpu: 512,
+  memoryMb: 1024,
+  requireSignIn: true,
+  database: true,
+  storage: true,
+  storageRetentionDays: 365,
+  jobs: [{ name: 'nightly-report', schedule: '0 2 * * *', command: 'npm run report', timeoutMinutes: 30 }],
+  applied: ['builder: buildpacks', 'build command', 'start command', 'health check: /healthz', 'cpu: 512', 'memory: 1024 MB', 'sign-in: true', 'Postgres', 'storage (365 days)', 'job nightly-report'],
+  warnings: ['unknown key "colour" in deploy'],
+}

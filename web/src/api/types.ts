@@ -47,6 +47,31 @@ export type Plan = {
   notes: string[]
   headSha: string
   headMessage: string
+  /** The repo's runway.json, if it has one: what it set, and what it got wrong. */
+  config: RunwayConfig | null
+}
+
+export type RunwayConfig = {
+  kind?: 'web' | 'job'
+  builder?: Builder
+  buildCommand?: string
+  outputDir?: string
+  startCommand?: string
+  port?: number
+  healthPath?: string
+  cpu?: Cpu
+  memoryMb?: number
+  replicas?: Replicas
+  requireSignIn?: boolean
+  database?: boolean
+  redis?: boolean
+  storage?: boolean
+  storageRetentionDays?: number
+  schedule?: string
+  timeoutMinutes?: number
+  jobs?: { name: string; schedule: string; command: string; timeoutMinutes?: number }[]
+  applied: string[]
+  warnings: string[]
 }
 
 export type Cpu = 256 | 512 | 1024
@@ -106,6 +131,10 @@ export type App = {
   kind: 'web' | 'job'
   /** Job apps only: the schedule, kept as the reserved job "run". */
   job?: CronJob
+  /** Settings the repo's runway.json owns and re-applies on every deployment. */
+  managedByConfig: string[]
+  /** The repo's favicon was stored at the last build; /api/v1/apps/{name}/icon serves it. */
+  hasIcon: boolean
   status: AppStatus
   createdAt: string
   updatedAt: string
@@ -130,6 +159,10 @@ export type CreateApp = {
   kind?: 'web' | 'job'
   schedule?: string
   timeoutMinutes?: number
+  wantCache?: boolean
+  wantStorage?: boolean
+  storageRetentionDays?: number
+  jobs?: { name: string; schedule: string; command: string; timeoutMinutes?: number }[]
 }
 
 export type UpdateApp = Partial<

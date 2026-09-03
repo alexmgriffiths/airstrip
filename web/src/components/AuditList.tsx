@@ -42,6 +42,7 @@ const named: Record<string, string> = {
   'job.update': 'changed a scheduled job',
   'job.delete': 'removed a scheduled job',
   'job.run': 'ran a job by hand',
+  'config.apply': 'applied runway.json',
 }
 
 /** Action names read as sentences: "db.write" becomes "ran a write query". */

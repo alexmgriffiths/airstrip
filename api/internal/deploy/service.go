@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"runway/api/internal/domain"
 	"runway/api/internal/ghapp"
 	"runway/api/internal/provision"
+	"runway/api/internal/runwayconfig"
 	"runway/api/internal/stacktemplate"
 	"runway/api/internal/store"
 )
@@ -231,30 +233,64 @@ func (s *Service) repoAllowed(ctx context.Context, fullName string) error {
 }
 
 // Plan runs detection against a repo's default branch head.
-func (s *Service) Plan(ctx context.Context, repoID int64, rootDir string) (detect.Plan, ghapp.Head, ghapp.Repo, error) {
+// Plan inspects the repository's default branch: framework detection, then
+// the repo's own runway.json (if any) laid over it. The config is returned
+// separately so the UI can say what the file set and warn about the rest.
+func (s *Service) Plan(ctx context.Context, repoID int64, rootDir string) (detect.Plan, *runwayconfig.Config, ghapp.Head, ghapp.Repo, error) {
+	plan, head, repo, fsys, err := s.plan(ctx, repoID, rootDir)
+	if err != nil {
+		return plan, nil, head, repo, err
+	}
+	cfg, err := runwayconfig.Load(fsys)
+	if err != nil {
+		plan.Notes = append(plan.Notes, err.Error())
+		return plan, nil, head, repo, nil
+	}
+	if cfg != nil {
+		if cfg.Builder != nil {
+			plan.Builder = detect.Builder(*cfg.Builder)
+		}
+		if cfg.BuildCommand != nil {
+			plan.BuildCommand = *cfg.BuildCommand
+		}
+		if cfg.StartCommand != nil {
+			plan.StartCommand = *cfg.StartCommand
+		}
+		if cfg.OutputDir != nil {
+			plan.OutputDir = *cfg.OutputDir
+		}
+		if cfg.Port != nil {
+			plan.Port = *cfg.Port
+		}
+		plan.Notes = append(plan.Notes, runwayconfig.FileName+" found; its settings are filled in below.")
+	}
+	return plan, cfg, head, repo, nil
+}
+
+func (s *Service) plan(ctx context.Context, repoID int64, rootDir string) (detect.Plan, ghapp.Head, ghapp.Repo, fs.FS, error) {
 	if !s.gh.Configured() {
-		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, ErrGitHubMissing
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, nil, ErrGitHubMissing
 	}
 	inst, err := s.gh.OrgInstallation(ctx)
 	if err != nil {
-		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, err
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, nil, err
 	}
 	repo, err := s.gh.GetRepo(ctx, inst, repoID)
 	if err != nil {
-		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, err
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, nil, err
 	}
 	if err := s.repoAllowed(ctx, repo.FullName); err != nil {
-		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, err
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, nil, err
 	}
 	head, err := s.gh.BranchHead(ctx, inst, repo.FullName, repo.DefaultBranch)
 	if err != nil {
-		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, err
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, nil, err
 	}
 	fsys, err := s.gh.SnapshotFS(ctx, inst, repo.FullName, head.SHA, rootDir)
 	if err != nil {
-		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, err
+		return detect.Plan{}, ghapp.Head{}, ghapp.Repo{}, nil, err
 	}
-	return detect.Detect(fsys), head, repo, nil
+	return detect.Detect(fsys), head, repo, fsys, nil
 }
 
 // --- apps --------------------------------------------------------------------
@@ -280,6 +316,12 @@ type CreateAppInput struct {
 	Kind           domain.AppKind
 	Schedule       string
 	TimeoutMinutes int
+
+	// Add-ons and extra jobs at creation (from runway.json or the wizard).
+	WantCache            bool
+	WantStorage          bool
+	StorageRetentionDays int
+	Jobs                 []JobInput
 }
 
 func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateAppInput) (domain.App, error) {
@@ -388,6 +430,42 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 			return app, fmt.Errorf("app created but its database could not be provisioned: %w", err)
 		}
 		app.HasDatabase = true
+	}
+
+	if in.WantCache {
+		if err := s.store.SetAppHasCache(ctx, app.ID, true); err != nil {
+			return app, fmt.Errorf("app created but Redis could not be added: %w", err)
+		}
+		app.HasCache = true
+	}
+	if in.WantStorage {
+		days := in.StorageRetentionDays
+		if days != 0 && days != 30 && days != 90 && days != 365 {
+			days = 90
+		}
+		if err := s.store.SetAppStorage(ctx, app.ID, true, days); err != nil {
+			return app, fmt.Errorf("app created but storage could not be added: %w", err)
+		}
+		app.HasStorage, app.StorageRetentionDays = true, days
+	}
+	if len(in.Jobs) > 0 && kind == domain.AppKindWeb {
+		cs, err := s.cronStore()
+		if err != nil {
+			return app, err
+		}
+		for _, ji := range in.Jobs {
+			name := strings.TrimSpace(strings.ToLower(ji.Name))
+			if !jobNameRe.MatchString(name) {
+				return app, fmt.Errorf("app created, but job %q has a bad name: lowercase letters, digits and dashes, up to 20 characters", ji.Name)
+			}
+			job := domain.CronJob{AppID: app.ID, Name: name, TimeoutMinutes: defaultJobTimeout, Enabled: true, CreatedBy: actor.Email}
+			if err := applyJobInput(&job, ji); err != nil {
+				return app, fmt.Errorf("app created, but job %q: %w", name, err)
+			}
+			if err := cs.CreateCronJob(ctx, &job); err != nil {
+				return app, fmt.Errorf("app created, but job %q could not be saved: %w", name, err)
+			}
+		}
 	}
 
 	// First deployment from the branch head.

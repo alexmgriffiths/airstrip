@@ -216,7 +216,9 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
     if (!repo.allowed) return err(res, 403, 'This repository is not on the allowlist.')
     await new Promise((r) => setTimeout(r, 600))
     const isStatic = /hello/.test(repo.name)
-    return send(res, 200, isStatic ? { ...fx.plan, framework: 'static', builder: 'static', buildCommand: '', startCommand: '', outputDir: 'public', notes: ['No package.json; serving files as they are.'] } : fx.plan)
+    // sandbox-invoices carries a runway.json in the mock, so the wizard's pre-fill can be seen.
+    if (Number(mm[1]) === 103) return send(res, 200, { ...fx.plan, startCommand: 'npm start', notes: [...fx.plan.notes, 'runway.json found; its settings are filled in below.'], config: fx.runwayConfig })
+    return send(res, 200, isStatic ? { ...fx.plan, framework: 'static', builder: 'static', buildCommand: '', startCommand: '', outputDir: 'public', notes: ['No package.json; serving files as they are.'], config: null } : fx.plan)
   }
 
   // ---- apps
@@ -238,6 +240,8 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       name,
       url: kind === 'job' ? '' : `https://${name}.${fx.meta.baseDomain}`,
       kind,
+      managedByConfig: [],
+      hasIcon: false,
       ownerId: state.me.id,
       ownerEmail: state.me.email,
       repoId: repo.id,
@@ -256,10 +260,10 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       replicas: kind === 'job' ? 0 : (Number(b.replicas ?? 1) as App['replicas']),
       notify: true,
       hasDatabase: !!b.wantDatabase,
-      hasCache: false,
+      hasCache: !!b.wantCache,
       requireAuth: kind === 'web' && !!b.requireAuth,
-      hasStorage: false,
-      storageRetentionDays: 0,
+      hasStorage: !!b.wantStorage,
+      storageRetentionDays: b.wantStorage ? Number(b.storageRetentionDays ?? 90) : 0,
       status: 'new',
       createdAt: now(),
       updatedAt: now(),
@@ -269,6 +273,12 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       const run: CronJob = { name: 'run', schedule: String(b.schedule), scheduleExpression: sched.expr, scheduleText: sched.text, command: a.startCommand, timeoutMinutes: Number(b.timeoutMinutes) || 60, enabled: true, createdBy: state.me.email, createdAt: now(), updatedAt: now() }
       a.job = run
       state.jobs[name] = [run]
+    }
+    if (kind === 'web' && Array.isArray(b.jobs)) {
+      state.jobs[name] = (b.jobs as { name: string; schedule: string; command: string; timeoutMinutes?: number }[]).map((j) => {
+        const sched = describeSchedule(j.schedule) ?? { expr: j.schedule, text: j.schedule }
+        return { name: j.name, schedule: j.schedule, scheduleExpression: sched.expr, scheduleText: sched.text, command: j.command, timeoutMinutes: j.timeoutMinutes ?? 60, enabled: true, createdBy: state.me.email, createdAt: now(), updatedAt: now() }
+      })
     }
     state.apps.push(a)
     repo.appName = name

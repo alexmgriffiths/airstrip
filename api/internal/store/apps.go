@@ -10,7 +10,7 @@ import (
 const appCols = `a.id, a.name, a.owner_id, u.email, a.repo_id, a.repo_full_name, a.installation_id, a.default_branch,
 	a.framework, a.builder, a.build_command, a.start_command, a.output_dir, a.port, a.health_path, a.root_dir,
 	a.cpu, a.memory_mb, a.replicas, a.rule_priority, a.has_database, a.has_cache, a.require_auth, a.has_storage, a.storage_retention_days, a.notify, a.status, a.created_at, a.updated_at,
-	a.kind, j.schedule, j.schedule_expr, j.schedule_text, j.timeout_minutes, j.enabled`
+	a.kind, j.schedule, j.schedule_expr, j.schedule_text, j.timeout_minutes, j.enabled, a.config_managed, a.icon_type`
 
 // A job app's schedule is its "run" job; joined here so every app read carries it.
 const appFrom = ` FROM apps a JOIN users u ON u.id = a.owner_id LEFT JOIN cron_jobs j ON j.app_id = a.id AND j.name = '` + domain.JobAppRunName + `' `
@@ -23,7 +23,7 @@ func scanApp(row interface{ Scan(...any) error }) (domain.App, error) {
 	err := row.Scan(&a.ID, &a.Name, &a.OwnerID, &a.OwnerEmail, &a.RepoID, &a.RepoFullName, &a.InstallationID, &a.DefaultBranch,
 		&a.Framework, &a.Builder, &a.BuildCommand, &a.StartCommand, &a.OutputDir, &a.Port, &a.HealthPath, &a.RootDir,
 		&a.CPU, &a.MemoryMB, &a.Replicas, &a.RulePriority, &a.HasDatabase, &a.HasCache, &a.RequireAuth, &a.HasStorage, &a.StorageRetentionDays, &a.Notify, &a.Status, &a.CreatedAt, &a.UpdatedAt,
-		&a.Kind, &schedule, &scheduleExpr, &scheduleText, &timeout, &enabled)
+		&a.Kind, &schedule, &scheduleExpr, &scheduleText, &timeout, &enabled, &a.ConfigManaged, &a.IconType)
 	if err == nil && schedule != nil {
 		a.Job = &domain.JobSchedule{Schedule: *schedule, ScheduleExpr: deref(scheduleExpr), ScheduleText: deref(scheduleText), TimeoutMinutes: derefInt(timeout), Enabled: enabled != nil && *enabled}
 	}
@@ -190,4 +190,34 @@ func derefInt(v *int) int {
 		return 0
 	}
 	return *v
+}
+
+// SetAppConfigManaged records which settings the repo's runway.json owns.
+func (s *Store) SetAppConfigManaged(ctx context.Context, id string, keys []string) error {
+	if keys == nil {
+		keys = []string{}
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET config_managed=$2 WHERE id=$1`, id, keys)
+	return err
+}
+
+// SetAppIcon stores the repo's icon (empty data clears it).
+func (s *Store) SetAppIcon(ctx context.Context, id string, data []byte, contentType string) error {
+	if len(data) == 0 {
+		_, err := s.pool.Exec(ctx, `UPDATE apps SET icon=NULL, icon_type='' WHERE id=$1`, id)
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE apps SET icon=$2, icon_type=$3 WHERE id=$1`, id, data, contentType)
+	return err
+}
+
+// GetAppIcon returns the icon bytes and type; ErrNotFound when there is none.
+func (s *Store) GetAppIcon(ctx context.Context, id string) ([]byte, string, error) {
+	var data []byte
+	var ctype string
+	err := s.pool.QueryRow(ctx, `SELECT icon, icon_type FROM apps WHERE id=$1 AND icon IS NOT NULL`, id).Scan(&data, &ctype)
+	if err != nil {
+		return nil, "", wrapNotFound(err)
+	}
+	return data, ctype, nil
 }

@@ -96,6 +96,8 @@ type appJSON struct {
 	LatestDeployment *deploymentJSON `json:"latestDeployment"`
 	Kind             string          `json:"kind"`
 	Job              *jobJSON        `json:"job,omitempty"`
+	ManagedByConfig  []string        `json:"managedByConfig"`
+	HasIcon          bool            `json:"hasIcon"`
 	Warning          string          `json:"warning,omitempty"`
 }
 
@@ -108,6 +110,11 @@ func (s *Server) toApp(r *http.Request, a domain.App) appJSON {
 		Replicas: a.Replicas, HasDatabase: a.HasDatabase, HasCache: a.HasCache, RequireAuth: a.RequireAuth, HasStorage: a.HasStorage, StorageRetention: a.StorageRetentionDays, Notify: a.Notify, Status: string(a.Status), CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 	}
 	j.Kind = string(a.Kind)
+	j.ManagedByConfig = a.ConfigManaged
+	j.HasIcon = a.IconType != ""
+	if j.ManagedByConfig == nil {
+		j.ManagedByConfig = []string{}
+	}
 	if j.Kind == "" {
 		j.Kind = string(domain.AppKindWeb)
 	}
@@ -238,12 +245,13 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rootDir := strings.Trim(r.URL.Query().Get("rootDir"), "/")
-	plan, head, _, err := s.deploy.Plan(r.Context(), repoID, rootDir)
+	plan, cfg, head, _, err := s.deploy.Plan(r.Context(), repoID, rootDir)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"config":       cfg,
 		"framework":    plan.Framework,
 		"builder":      plan.Builder,
 		"buildCommand": plan.BuildCommand,
@@ -296,6 +304,11 @@ type createAppBody struct {
 	Kind           string `json:"kind"`
 	Schedule       string `json:"schedule"`
 	TimeoutMinutes int    `json:"timeoutMinutes"`
+	// Add-ons and jobs at creation, usually from the repo's runway.json.
+	WantCache            bool      `json:"wantCache"`
+	WantStorage          bool      `json:"wantStorage"`
+	StorageRetentionDays int       `json:"storageRetentionDays"`
+	Jobs                 []jobBody `json:"jobs"`
 }
 
 func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
@@ -310,6 +323,7 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		Framework: b.Framework, BuildCommand: b.BuildCommand, StartCommand: b.StartCommand, OutputDir: b.OutputDir,
 		Port: b.Port, HealthPath: b.HealthPath, CPU: b.CPU, MemoryMB: b.MemoryMB, Replicas: b.Replicas, WantDatabase: b.WantDatabase, RequireAuth: b.RequireAuth,
 		Kind: domain.AppKind(b.Kind), Schedule: b.Schedule, TimeoutMinutes: b.TimeoutMinutes,
+		WantCache: b.WantCache, WantStorage: b.WantStorage, StorageRetentionDays: b.StorageRetentionDays, Jobs: jobInputs(b.Jobs),
 	})
 	if err != nil {
 		if app.ID != "" {
@@ -755,4 +769,29 @@ func (s *Server) handleAdminRemoveAllow(w http.ResponseWriter, r *http.Request) 
 	}
 	_ = s.store.Audit(r.Context(), domain.AuditEvent{ActorID: actor.ID, ActorEmail: actor.Email, Action: "allowlist.remove", Detail: map[string]any{"pattern": pattern}})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func jobInputs(bodies []jobBody) []deploy.JobInput {
+	out := make([]deploy.JobInput, 0, len(bodies))
+	for _, b := range bodies {
+		out = append(out, b.input())
+	}
+	return out
+}
+
+// handleIcon serves the repo favicon stored at the last build. Same-origin,
+// behind the session like everything else, cached briefly by the browser.
+func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request, app domain.App) {
+	data, ctype, err := s.store.GetAppIcon(r.Context(), app.ID)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if ctype == "" {
+		ctype = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
 }

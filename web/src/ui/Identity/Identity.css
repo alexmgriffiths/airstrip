@@ -40,3 +40,15 @@
   color: var(--ink-2);
   flex: none;
 }
+
+.fwglyph--icon {
+  background: var(--surface);
+  overflow: hidden;
+}
+.fwglyph--icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  padding: 3px;
+  display: block;
+}

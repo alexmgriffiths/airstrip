@@ -78,6 +78,12 @@ func (s *Service) step(ctx context.Context, d domain.Deployment) error {
 
 	switch {
 	case d.BuildStatus == domain.PhasePending:
+		// The repo's runway.json owns whatever it mentions, on every build.
+		if updated, err := s.applyRepoConfig(ctx, app, d); err != nil {
+			s.log.Warn("runway.json not applied", "app", app.Name, "err", err)
+		} else {
+			app = updated
+		}
 		return s.startBuild(ctx, app, d)
 	case d.BuildStatus == domain.PhaseRunning:
 		return s.pollBuild(ctx, app, d)

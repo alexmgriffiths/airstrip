@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../api/client'
-import type { Builder, Cpu, Meta, Plan, Repo, Replicas } from '../api/types'
+import type { Builder, Cpu, Meta, Plan, Repo, Replicas, RunwayConfig } from '../api/types'
 import { builderOptions } from '../components/settings/Sections'
 import { limitLabel } from './app/Jobs'
 import { describeSchedule, ScheduleBuilder } from '../ui/ScheduleBuilder/ScheduleBuilder'
@@ -41,6 +41,11 @@ export type NewAppConfig = {
   kind: 'web' | 'job'
   schedule: string
   timeoutMinutes: number
+  /** From runway.json only; the wizard has no controls for these yet. */
+  wantCache: boolean
+  wantStorage: boolean
+  storageRetentionDays: number
+  jobs: { name: string; schedule: string; command: string; timeoutMinutes?: number }[]
 }
 
 export function defaultConfig(repo: Repo): NewAppConfig {
@@ -61,6 +66,31 @@ export function defaultConfig(repo: Repo): NewAppConfig {
     kind: 'web',
     schedule: '0 9 * * *',
     timeoutMinutes: 60,
+    wantCache: false,
+    wantStorage: false,
+    storageRetentionDays: 90,
+    jobs: [],
+  }
+}
+
+/** Lays a repo's runway.json over the wizard's defaults. Anything the file does not mention is left alone. */
+export function applyRunwayConfig(c: NewAppConfig, r: RunwayConfig | null): NewAppConfig {
+  if (!r) return c
+  return {
+    ...c,
+    kind: r.kind ?? c.kind,
+    healthPath: r.healthPath ?? c.healthPath,
+    cpu: r.cpu ?? c.cpu,
+    memoryMb: r.memoryMb ?? c.memoryMb,
+    replicas: r.replicas ?? c.replicas,
+    requireAuth: r.requireSignIn ?? c.requireAuth,
+    wantDatabase: r.database ?? c.wantDatabase,
+    wantCache: r.redis ?? c.wantCache,
+    wantStorage: r.storage ?? c.wantStorage,
+    storageRetentionDays: r.storageRetentionDays ?? c.storageRetentionDays,
+    schedule: r.schedule ?? c.schedule,
+    timeoutMinutes: r.timeoutMinutes ?? c.timeoutMinutes,
+    jobs: r.jobs ?? c.jobs,
   }
 }
 
@@ -99,6 +129,10 @@ export function NewApp() {
         requireAuth: config.kind === 'web' && config.requireAuth && meta.authGating,
         kind: config.kind,
         ...(config.kind === 'job' ? { schedule: config.schedule, timeoutMinutes: config.timeoutMinutes } : {}),
+        wantCache: config.wantCache,
+        wantStorage: config.wantStorage,
+        storageRetentionDays: config.storageRetentionDays,
+        jobs: config.kind === 'web' && config.jobs.length ? config.jobs : undefined,
       })
       toast.notify(`Created ${app.name}. First deployment is on its way.`)
       navigate(`/apps/${app.name}/deployments`)
@@ -322,7 +356,7 @@ export function Configure({
         const p = await detect(rootDir)
         if (cancelled) return
         onPlan(p)
-        onChange({ ...config, builder: p.builder, buildCommand: p.buildCommand, startCommand: p.startCommand, outputDir: p.outputDir, port: p.port || 8080 })
+        onChange(applyRunwayConfig({ ...config, builder: p.builder, buildCommand: p.buildCommand, startCommand: p.startCommand, outputDir: p.outputDir, port: p.port || 8080 }, p.config))
       } catch (e) {
         if (!cancelled) setPlanError(e instanceof ApiError ? e.message : 'Could not inspect the repository.')
       } finally {
@@ -413,6 +447,22 @@ export function Configure({
               </div>
             </Notice>
           ) : null}
+          {plan?.config && (
+            <Notice tone={plan.config.warnings.length ? 'warn' : 'accent'}>
+              <div className="stack stack--sm">
+                <span>
+                  <b>runway.json</b> in the repository filled in {plan.config.applied.length ? plan.config.applied.join(', ') : 'nothing'}. Change anything below; the file only sets the starting point.
+                </span>
+                {plan.config.warnings.length > 0 && (
+                  <ul className="small">
+                    {plan.config.warnings.map((w, i) => (
+                      <li key={i}>Ignored: {w}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </Notice>
+          )}
 
           <Field label="How to build it" htmlFor="builder" hint={hint}>
             <Select id="builder" value={config.builder} onChange={(e) => set('builder', e.target.value as Builder)}>
@@ -580,9 +630,12 @@ export function Confirm({
               {
                 key: 'Add-ons',
                 value:
-                  config.wantDatabase || (config.kind === 'web' && config.requireAuth && meta.authGating) ? (
+                  config.wantDatabase || config.wantCache || config.wantStorage || config.jobs.length > 0 || (config.kind === 'web' && config.requireAuth && meta.authGating) ? (
                     <span className="row row--wrap" style={{ gap: 6 }}>
                       {config.wantDatabase && <Chip tone="ok">Postgres</Chip>}
+                      {config.wantCache && <Chip tone="ok">Redis</Chip>}
+                      {config.wantStorage && <Chip tone="ok">Storage · {config.storageRetentionDays === 0 ? 'kept forever' : `${config.storageRetentionDays} days`}</Chip>}
+                      {config.kind === 'web' && config.jobs.map((j) => <Chip key={j.name} mono>{j.name}</Chip>)}
                       {config.kind === 'web' && config.requireAuth && meta.authGating && <Chip tone="accent">Sign-in required</Chip>}
                     </span>
                   ) : (

@@ -60,7 +60,7 @@ function previewApp(owner: string): App {
   return {
     id: 'preview', name: 'your-app', url: 'https://your-app.sandbox.fufild.com', ownerId: '', ownerEmail: owner, repoId: 0, repoFullName: 'fufild/your-app',
     defaultBranch: 'main', rootDir: '', framework: 'next', builder: 'buildpacks', buildCommand: 'npm run build', startCommand: 'npm start', outputDir: '', port: 8080,
-    healthPath: '/', cpu: 256, memoryMb: 512, replicas: 1, hasDatabase: false, hasCache: false, requireAuth: false, hasStorage: false, storageRetentionDays: 0, notify: true, kind: 'web',
+    healthPath: '/', cpu: 256, memoryMb: 512, replicas: 1, hasDatabase: false, hasCache: false, requireAuth: false, hasStorage: false, storageRetentionDays: 0, notify: true, kind: 'web', managedByConfig: [], hasIcon: false,
     status: 'active', createdAt: now, updatedAt: now,
     latestDeployment: { id: 'p', appId: 'preview', number: 1, commitSha: '0000000', commitMessage: 'Your first commit', trigger: 'push', triggeredBy: 'github', status: 'live', buildStatus: 'succeeded', rolloutStatus: 'succeeded', imageUri: 'x', scanPassed: true, stackEvent: '', startedAt: now, finishedAt: now },
   }

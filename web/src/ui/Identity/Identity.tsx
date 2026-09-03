@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import './Identity.css'
 
 /** The Fufild mark, sized in pixels. Used in the corner and nowhere else. */
@@ -26,8 +27,28 @@ export function Avatar({ name, size = 26 }: { name: string; size?: number }) {
 }
 
 /** A two-letter glyph for a framework, so app cards scan by shape as well as name. */
-export function FrameworkGlyph({ framework }: { framework: string }) {
-  const g = glyphs[framework] ?? { short: framework.slice(0, 2).toUpperCase() || '?', name: framework || 'unknown' }
+/**
+ * The square next to an app's name. The repo's own favicon when the last
+ * build found one; otherwise a letter for the framework; and when the
+ * framework is unknown, the app's initials rather than "UN".
+ */
+export function FrameworkGlyph({ framework, iconUrl, label }: { framework: string; iconUrl?: string; label?: string }) {
+  const [broken, setBroken] = useState(false)
+  const known = glyphs[framework]
+  const initials = (label ?? '')
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join('')
+  const g = known ?? (framework && framework !== 'unknown' ? { short: framework.slice(0, 2).toUpperCase(), name: framework } : { short: initials || '?', name: label || 'unknown framework' })
+  if (iconUrl && !broken) {
+    return (
+      <span className="fwglyph fwglyph--icon" title={label ?? g.name} aria-label={label ?? g.name}>
+        <img src={iconUrl} alt="" onError={() => setBroken(true)} />
+      </span>
+    )
+  }
   return (
     <span className="fwglyph" title={g.name} aria-label={g.name}>
       {g.short}

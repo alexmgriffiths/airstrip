@@ -124,6 +124,7 @@ func (s *Server) routes() {
 	m.Handle("POST /api/v1/apps/{name}/cache", user(s.withApp(s.handleEnableCache)))
 	m.Handle("DELETE /api/v1/apps/{name}/cache", user(s.withApp(s.handleDisableCache)))
 	m.Handle("GET /api/v1/apps/{name}/audit", user(s.withApp(s.handleAppAudit)))
+	m.Handle("GET /api/v1/apps/{name}/icon", user(s.withApp(s.handleIcon)))
 
 	// Scheduled jobs: commands run inside the app's image on a schedule.
 	m.Handle("GET /api/v1/apps/{name}/jobs", user(s.withApp(s.handleListJobs)))

@@ -1,0 +1,72 @@
+# runway.json
+
+Put a `runway.json` in the root of a repository (or in the root folder you
+point Runway at) and Runway reads it in two places, the way `railway.json`
+works:
+
+- **When the app is created**, the wizard fills its settings in from the
+  file. Everything is optional; the file sets the starting point and the
+  person creating the app can still change any of it before pressing Create.
+- **On every deployment**, the file is read again at the commit being
+  deployed and the app is made to match it. Whatever the file mentions, the
+  file owns: change the value in the file and push, and the next deploy
+  applies it. Keys the file leaves out are yours to manage in Settings.
+  Settings shows which keys the file currently owns; an edit made there to
+  one of those is overwritten by the next deploy.
+
+Bad values are ignored one field at a time and shown as warnings (in the
+wizard, and as an "applied runway.json" entry in the app's activity), never a
+hard stop. Three things the file does not do on a deploy: change the app's
+kind, remove a database or storage (someone has to do that in Settings on
+purpose), or apply on a rollback, which reuses an old commit.
+
+Editors autocomplete it from the schema at
+`https://runway.sandbox.fufild.com/runway.schema.json`.
+
+## A website
+
+```json
+{
+  "$schema": "https://runway.sandbox.fufild.com/runway.schema.json",
+  "build": { "builder": "buildpacks", "buildCommand": "npm run build" },
+  "deploy": { "startCommand": "npm start", "healthPath": "/healthz", "cpu": 512, "memoryMb": 1024, "requireSignIn": true },
+  "addons": { "database": true, "storage": { "retentionDays": 365 } },
+  "jobs": [
+    { "name": "nightly-report", "runs": "0 2 * * *", "command": "npm run report", "timeoutMinutes": 30 }
+  ]
+}
+```
+
+## A scheduled job
+
+```json
+{
+  "$schema": "https://runway.sandbox.fufild.com/runway.schema.json",
+  "kind": "job",
+  "deploy": { "startCommand": "python sync.py" },
+  "schedule": { "runs": "every weekday at 06:30", "timeoutMinutes": 15 },
+  "addons": { "database": true }
+}
+```
+
+## Keys
+
+| Key | Values | Notes |
+|---|---|---|
+| `kind` | `web`, `job` | A job has no address; its start command runs on `schedule.runs` and exits. |
+| `build.builder` | `buildpacks`, `dockerfile`, `static` | Default: detected from the repo. |
+| `build.buildCommand` | string | Buildpacks and static. |
+| `build.outputDir` | string | Static sites: where the built files end up. |
+| `deploy.startCommand` | string | For a job app, the command the schedule runs. Empty runs the image as built. |
+| `deploy.port` | 1024–65535 | Dockerfile apps only. |
+| `deploy.healthPath` | starts with `/` | Web apps. |
+| `deploy.cpu` | 256, 512, 1024 | |
+| `deploy.memoryMb` | 512, 1024, 2048 | |
+| `deploy.replicas` | 0, 1, 2 | Web apps. |
+| `deploy.requireSignIn` | boolean | Web apps. |
+| `addons.database` | boolean | Postgres as `DATABASE_URL`. |
+| `addons.redis` | boolean | Redis sidecar as `REDIS_URL`. |
+| `addons.storage` | `true` or `{ "retentionDays": 0 \| 30 \| 90 \| 365 }` | S3 bucket as `S3_BUCKET`; `true` means 90 days; 0 keeps forever. |
+| `schedule.runs` | `"every 15 minutes"`, a five-field cron line (UTC), `rate(...)`, `cron(...)` | Job apps. Shortest interval 5 minutes. |
+| `schedule.timeoutMinutes` | 1–360 | Default 60. |
+| `jobs[]` | `{ name, runs, command, timeoutMinutes? }` | Web apps, up to 10. Names are lowercase, digits and dashes, up to 20 characters. |

@@ -71,6 +71,12 @@ type App struct {
 	Kind AppKind      // web (always on, has an address) or job (runs on a schedule)
 	Job  *JobSchedule // the schedule, for job apps
 
+	// ConfigManaged names the settings the repo's runway.json sets on every
+	// deployment; Settings shows them as owned by the file.
+	ConfigManaged []string
+
+	IconType string // MIME type of the stored repo favicon; "" when there is none
+
 	Status    AppStatus
 	CreatedAt time.Time
 	UpdatedAt time.Time

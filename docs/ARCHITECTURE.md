@@ -79,6 +79,7 @@ Stdlib-only HTTP server. Packages:
 | `config` | Env-driven configuration. Secrets arrive from SSM via ECS; locally from the shell. Fails fast in AWS if anything required is missing. |
 | `httpserver` | Routes, middleware, `/healthz`, `/readyz`, `/webhooks/github`, `/api/v1/*`. |
 | `ghapp` | GitHub App client: RS256 app JWTs, installation tokens, repo listing, branch heads, a contents-API snapshot for detection, webhook verification, and the manifest flow for one-click app creation. |
+| `runwayconfig` | Reads a repository's `runway.json` (see `docs/RUNWAY_JSON.md`) and lays it over the detected plan; bad values become warnings, never a hard stop. Read at creation to pre-fill the wizard, and again on every build (`deploy.applyRepoConfig`) so the file owns whatever it mentions; the owned keys are stored on the app and shown in Settings. Never changes the kind, never removes data, skipped on rollbacks. |
 | `detect` | Framework detection producing a build plan (builder, build command, start command, output dir, buildpack env). Mirrors Cloudflare Pages' preset picker. |
 | `domain` | Core types: `User`, `App`, `Deployment`, `EnvVar`, resource ceilings. |
 | `store` | pgx persistence with embedded SQL migrations; one method per query. |

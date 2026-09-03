@@ -6,10 +6,12 @@ import (
 	"testing/fstest"
 )
 
-// filesWorthReading are the only files detect needs the contents of.
+// filesWorthReading are the only files whose contents are fetched: what
+// detect reads, plus the repo's own Runway settings.
 var filesWorthReading = map[string]bool{
 	"package.json": true,
 	"Procfile":     true,
+	"runway.json":  true,
 }
 
 // SnapshotFS builds an in-memory fs.FS of one directory of a repo at a ref:

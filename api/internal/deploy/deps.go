@@ -21,6 +21,8 @@ type Store interface {
 	SetAppHasCache(ctx context.Context, id string, has bool) error
 	SetAppStorage(ctx context.Context, id string, has bool, retentionDays int) error
 	SetAppNotify(ctx context.Context, id string, on bool) error
+	SetAppConfigManaged(ctx context.Context, id string, keys []string) error
+	SetAppIcon(ctx context.Context, id string, data []byte, contentType string) error
 	DeleteApp(ctx context.Context, id string) error
 	ListApps(ctx context.Context, ownerID string) ([]domain.App, error)
 	ListAppsByStatus(ctx context.Context, status domain.AppStatus) ([]domain.App, error)
@@ -53,5 +55,7 @@ type GitHub interface {
 	GetRepo(ctx context.Context, installationID, repoID int64) (ghapp.Repo, error)
 	BranchHead(ctx context.Context, installationID int64, fullName, branch string) (ghapp.Head, error)
 	SnapshotFS(ctx context.Context, installationID int64, fullName, ref, dir string) (fs.FS, error)
+	// ReadFile fetches one file's contents at a ref; an error when it does not exist.
+	ReadFile(ctx context.Context, installationID int64, fullName, ref, path string) ([]byte, error)
 	FreshInstallationToken(ctx context.Context, installationID int64) (string, error)
 }
