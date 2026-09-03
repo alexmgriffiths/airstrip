@@ -192,7 +192,7 @@ export function SizeSection({ app, onSave }: { app: App; onSave: SaveApp }) {
       id="size"
       title="Size and scale"
       description={app.kind === 'job' ? 'What each run gets. Ceilings are 1 vCPU and 2 GB.' : 'Defaults are enough for most internal tools. Ceilings are 1 vCPU, 2 GB and 2 instances.'}
-      note="Applies on the next deployment."
+      note="Saving redeploys the app right away with its current image, so the new size (or zero instances) takes effect now."
       dirty={f.dirty}
       saving={saving}
       onDiscard={f.reset}

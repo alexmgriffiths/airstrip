@@ -705,6 +705,7 @@ func (s *Service) UpdateApp(ctx context.Context, actor domain.User, app domain.A
 	if in.Replicas != nil {
 		app.Replicas = *in.Replicas
 	}
+	sizeChanged := (in.Replicas != nil && *in.Replicas != app.Replicas) || (in.CPU != nil && *in.CPU != app.CPU) || (in.MemoryMB != nil && *in.MemoryMB != app.MemoryMB)
 	authChanged := in.RequireAuth != nil && *in.RequireAuth != app.RequireAuth
 	if authChanged && !*in.RequireAuth && !actor.IsAdmin() {
 		return domain.App{}, ErrPublicNeedsAdmin
@@ -737,9 +738,11 @@ func (s *Service) UpdateApp(ctx context.Context, actor domain.User, app domain.A
 	if authChanged && !app.RequireAuth {
 		s.audit(ctx, actor, "app.public", &app, map[string]any{"at": "settings"})
 	}
-	if authChanged {
+	// Sign-in and sizing take effect now, not on the next push: zero
+	// instances is how an app is switched off, and it must actually stop.
+	if authChanged || sizeChanged {
 		if err := s.redeployIfLive(ctx, app, actor.Email); err != nil {
-			s.log.Warn("redeploy after auth change", "app", app.Name, "err", err)
+			s.log.Warn("redeploy after settings change", "app", app.Name, "err", err)
 		}
 	}
 	return s.store.GetAppByID(ctx, app.ID)

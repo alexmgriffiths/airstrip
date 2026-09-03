@@ -190,7 +190,7 @@ of stopping.
 | GET | `/api/v1/apps` | `App[]`. Members get their own, admins get all. |
 | POST | `/api/v1/apps` | `CreateApp` below → `201 App`. Provisions ECR, SSM prefix, optional database, and enqueues the first deployment. |
 | GET | `/api/v1/apps/{name}` | `App` |
-| PATCH | `/api/v1/apps/{name}` | Any subset of `rootDir, builder, buildCommand, startCommand, outputDir, port, healthPath, cpu, memoryMb, replicas, requireAuth`. Returns `App`. Only a `requireAuth` change redeploys by itself. `requireAuth: false` (making the app public) is `403` unless the caller is an admin; it is audited as `app.public`. |
+| PATCH | `/api/v1/apps/{name}` | Any subset of `rootDir, builder, buildCommand, startCommand, outputDir, port, healthPath, cpu, memoryMb, replicas, requireAuth`. Returns `App`. A change to `requireAuth`, `replicas`, `cpu` or `memoryMb` redeploys the live image by itself so it takes effect now (zero instances stops the app); the rest apply on the next deployment. `requireAuth: false` (making the app public) is `403` unless the caller is an admin; it is audited as `app.public`. |
 | DELETE | `/api/v1/apps/{name}` | `202`. Deletes the stack, ECR repo, SSM prefix, and database. |
 | POST | `/api/v1/apps/{name}/deploy` | Deploy the current head of the default branch → `202 Deployment`. If that commit was already built and pushed, the build is skipped (`buildStatus: "skipped"`) and the rollout reuses the image. |
 | GET | `/api/v1/apps/{name}/deployments` | `Deployment[]`, newest first. |
