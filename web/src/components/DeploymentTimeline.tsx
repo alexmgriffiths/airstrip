@@ -35,6 +35,7 @@ export function DeploymentTimeline({
   renderLog,
   onAllowFinding,
   onRetry,
+  onCancel,
 }: {
   deployments: Deployment[]
   /** "fufild/sandbox-echo", for commit links. */
@@ -49,6 +50,8 @@ export function DeploymentTimeline({
   onAllowFinding?: (d: Deployment, f: ScanFinding, note: string) => Promise<void>
   /** Rebuild the same commit after a blocked scan. */
   onRetry?: (d: Deployment) => void
+  /** Stop a deployment that is building or rolling out. */
+  onCancel?: (d: Deployment) => void | Promise<void>
 }) {
   return (
     <Timeline ariaLabel="Deployments">
@@ -104,6 +107,14 @@ export function DeploymentTimeline({
               </div>
               {canRollback(d) && (
                 <ConfirmButton label="Roll back to this" question={`Put #${d.number} back live?`} onConfirm={() => onRollback(d.number)} />
+              )}
+              {onCancel && isInProgress(d) && (
+                <ConfirmButton
+                  label="Cancel"
+                  variant="danger"
+                  question={d.rolloutStatus === 'running' ? 'Stop this rollout? The previous version keeps serving.' : 'Stop this build?'}
+                  onConfirm={() => onCancel(d)}
+                />
               )}
             </div>
             {(d.scanFindings?.length > 0 || d.scanSummary) && (

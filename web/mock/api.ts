@@ -115,7 +115,12 @@ function startDeployment(a: App, opts: { trigger: Deployment['trigger']; by: str
   log(opts.by, 'deployment.started', a.name, { number, trigger: opts.trigger })
 
   const fail = /fail/i.test(d.commitMessage)
-  const step = (ms: number, fn: () => void) => setTimeout(fn, ms)
+  // A cancelled deployment stops advancing.
+  const step = (ms: number, fn: () => void) =>
+    setTimeout(() => {
+      if (d.finishedAt) return
+      fn()
+    }, ms)
   step(2500, () => {
     d.status = 'building'
     d.buildStatus = 'running'
@@ -360,12 +365,23 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       return send(res, 202, startDeployment(a, { trigger: 'manual', by: state.me.email, sha: fx.plan.headSha, message: fx.plan.headMessage }))
     }
     if (rest === 'deployments' && m === 'GET') return send(res, 200, state.deployments[name] ?? [])
-    const dm = rest.match(/^deployments\/(\d+)(?:\/(rollback|logs))?$/)
+    const dm = rest.match(/^deployments\/(\d+)(?:\/(rollback|logs|cancel))?$/)
     if (dm) {
       const d = (state.deployments[name] ?? []).find((x) => x.number === Number(dm[1]))
       if (!d) return err(res, 404, 'Deployment not found.')
       if (!dm[2]) return send(res, 200, d)
       if (dm[2] === 'logs') return send(res, 200, { lines: buildLogFor(d), nextSince: null })
+      if (dm[2] === 'cancel') {
+        if (d.finishedAt) return err(res, 409, 'that deployment is not in progress')
+        const building = d.buildStatus === 'pending' || d.buildStatus === 'running'
+        if (building) d.buildStatus = 'failed'
+        d.rolloutStatus = building ? 'skipped' : 'failed'
+        d.status = 'failed'
+        d.stackEvent = `Cancelled by ${state.me.email}; ${building ? 'the build was stopped' : 'CloudFormation is rolling back to the previous version, which keeps serving'}`
+        d.finishedAt = now()
+        log(state.me.email, 'deploy.cancel', name, { number: d.number })
+        return send(res, 202, d)
+      }
       if (!d.imageUri) return err(res, 400, 'That deployment never built an image.')
       return send(res, 202, startDeployment(a, { trigger: 'rollback', by: state.me.email, image: d.imageUri, sha: d.commitSha, message: d.commitMessage }))
     }

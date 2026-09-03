@@ -23,11 +23,13 @@ type Store interface {
 	SetAppNotify(ctx context.Context, id string, on bool) error
 	SetAppConfigManaged(ctx context.Context, id string, keys []string) error
 	SetAppIcon(ctx context.Context, id string, data []byte, contentType string) error
+	SetPendingPush(ctx context.Context, id, sha, message string) error
 	DeleteApp(ctx context.Context, id string) error
 	ListApps(ctx context.Context, ownerID string) ([]domain.App, error)
 	ListAppsByStatus(ctx context.Context, status domain.AppStatus) ([]domain.App, error)
 
 	CreateDeployment(ctx context.Context, d *domain.Deployment) error
+	GetDeploymentByID(ctx context.Context, id string) (domain.Deployment, error)
 	HasInProgress(ctx context.Context, appID string) (bool, error)
 	LiveDeployment(ctx context.Context, appID string) (domain.Deployment, error)
 	ListInProgress(ctx context.Context) ([]domain.Deployment, error)

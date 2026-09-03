@@ -24,6 +24,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
+	elbv2 "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
@@ -45,6 +46,7 @@ type Clients struct {
 	Metrics Metrics
 	Egress  Egress
 	Tasks   Tasks
+	Targets Targets
 }
 
 // Load creates real clients from the default credential chain.
@@ -65,6 +67,7 @@ func Load(ctx context.Context, region string) (*Clients, error) {
 		Metrics: &metricClient{cw: cloudwatch.NewFromConfig(cfg), ecs: ecs.NewFromConfig(cfg)},
 		Egress:  &egressClient{ecs: ecs.NewFromConfig(cfg), logs: cloudwatchlogs.NewFromConfig(cfg)},
 		Tasks:   &taskClient{c: ecs.NewFromConfig(cfg)},
+		Targets: &targetClient{c: elbv2.NewFromConfig(cfg)},
 	}, nil
 }
 
@@ -273,9 +276,33 @@ type Stacks interface {
 	// failed, for a first creation that CloudFormation cleaned up between
 	// two polls. "" when there is no such stack or no failure on record.
 	LastFailure(ctx context.Context, name string) string
+	// ResourceID is the physical id of one resource in the stack (a target
+	// group ARN, a service ARN), or "" while it does not exist yet.
+	ResourceID(ctx context.Context, name, logicalID string) (string, error)
+	// CancelUpdate asks CloudFormation to roll an in-progress update back.
+	CancelUpdate(ctx context.Context, name string) error
 }
 
 type stackClient struct{ c *cloudformation.Client }
+
+func (s *stackClient) CancelUpdate(ctx context.Context, name string) error {
+	_, err := s.c.CancelUpdateStack(ctx, &cloudformation.CancelUpdateStackInput{StackName: aws.String(name)})
+	return err
+}
+
+func (s *stackClient) ResourceID(ctx context.Context, name, logicalID string) (string, error) {
+	out, err := s.c.DescribeStackResource(ctx, &cloudformation.DescribeStackResourceInput{StackName: aws.String(name), LogicalResourceId: aws.String(logicalID)})
+	if err != nil {
+		if strings.Contains(err.Error(), "does not exist") {
+			return "", nil
+		}
+		return "", err
+	}
+	if out.StackResourceDetail == nil {
+		return "", nil
+	}
+	return aws.ToString(out.StackResourceDetail.PhysicalResourceId), nil
+}
 
 func (s *stackClient) LastFailure(ctx context.Context, name string) string {
 	// ListStacks is newest-first and includes deleted stacks for 90 days.

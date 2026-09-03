@@ -18,6 +18,16 @@ export function Deployments() {
   const toast = useToast()
   const [open, setOpen] = useState<number | null>(null)
 
+  async function cancel(d: Deployment) {
+    try {
+      await api.cancelDeployment(app.name, d.number)
+      toast.notify(`Deployment #${d.number} cancelled.`)
+      await Promise.all([reload(), reloadApp()])
+    } catch (e) {
+      toast.fail(e instanceof ApiError ? e.message : 'Could not cancel that deployment.')
+    }
+  }
+
   async function allowFinding(d: Deployment, f: ScanFinding, note: string) {
     try {
       await api.addScanAllow(f.id, note, { appName: app.name, deployment: d.number })
@@ -87,6 +97,7 @@ export function Deployments() {
           renderLog={(d) => <BuildLog appName={app.name} deployment={d} />}
           onAllowFinding={me.role === 'admin' ? allowFinding : undefined}
           onRetry={!anyBusy && app.status !== 'deleting' ? () => deployNow() : undefined}
+          onCancel={cancel}
         />
       )}
     </div>

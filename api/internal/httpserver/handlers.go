@@ -507,6 +507,21 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request, app doma
 	writeJSON(w, http.StatusAccepted, toDeployment(d))
 }
 
+func (s *Server) handleCancelDeployment(w http.ResponseWriter, r *http.Request, app domain.App) {
+	u, _ := auth.UserFrom(r.Context())
+	target, err := s.deploymentFrom(r, app)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	d, err := s.deploy.Cancel(r.Context(), u, app, target)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, toDeployment(d))
+}
+
 func (s *Server) handleBuildLogs(w http.ResponseWriter, r *http.Request, app domain.App) {
 	d, err := s.deploymentFrom(r, app)
 	if err != nil {

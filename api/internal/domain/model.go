@@ -76,6 +76,9 @@ type App struct {
 	ConfigManaged []string
 
 	IconType string // MIME type of the stored repo favicon; "" when there is none
+	// A push that arrived during a rollout; deployed when the rollout ends.
+	PendingSHA     string
+	PendingMessage string
 
 	Status    AppStatus
 	CreatedAt time.Time

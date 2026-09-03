@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -125,7 +126,31 @@ func (s *Service) fail(ctx context.Context, d domain.Deployment, reason string) 
 	if app, err := s.store.GetAppByID(ctx, d.AppID); err == nil {
 		s.notifyDeployment(ctx, app, d, notify.EventFailed, reason)
 	}
-	return s.store.UpdateDeployment(ctx, d)
+	if err := s.store.UpdateDeployment(ctx, d); err != nil {
+		return err
+	}
+	s.startPending(ctx, d.AppID)
+	return nil
+}
+
+// startPending deploys the push that arrived during the deployment that
+// just ended, if there was one.
+func (s *Service) startPending(ctx context.Context, appID string) {
+	app, err := s.store.GetAppByID(ctx, appID)
+	if err != nil || app.PendingSHA == "" || app.Status == domain.AppStatusDeleting {
+		return
+	}
+	sha, msg := app.PendingSHA, app.PendingMessage
+	if err := s.store.SetPendingPush(ctx, app.ID, "", ""); err != nil {
+		s.log.Error("clear pending push", "app", app.Name, "err", err)
+		return
+	}
+	d, err := s.Trigger(ctx, app, domain.TriggerPush, "github", sha, msg, "")
+	if err != nil {
+		s.log.Error("deploy queued push", "app", app.Name, "err", err)
+		return
+	}
+	s.audit(ctx, domain.User{}, "deploy.push", &app, map[string]any{"number": d.Number, "sha": sha, "queued": true})
 }
 
 // --- build -------------------------------------------------------------------
@@ -341,6 +366,15 @@ func (s *Service) startRollout(ctx context.Context, app domain.App, d domain.Dep
 	if err := stacktemplate.Validate(spec); err != nil {
 		return s.fail(ctx, d, err.Error())
 	}
+	// A cancelled or failed attempt may still be tearing down or rolling
+	// back; CloudFormation refuses a new operation until it is done.
+	if st, err := s.aws.Stacks.Status(ctx, s.stackName(app)); err == nil && st.State == awsx.StackInProgress && (strings.HasPrefix(st.Raw, "DELETE_") || strings.Contains(st.Raw, "ROLLBACK")) {
+		if d.StackEvent != waitingForCleanup {
+			d.StackEvent = waitingForCleanup
+			return s.store.UpdateDeployment(ctx, d)
+		}
+		return nil
+	}
 	if err := s.clearOrphanBucket(ctx, app); err != nil {
 		return s.fail(ctx, d, err.Error())
 	}
@@ -376,7 +410,7 @@ func (s *Service) pollRollout(ctx context.Context, app domain.App, d domain.Depl
 			if reason == "" {
 				reason = "the service never became healthy"
 			}
-			return s.fail(ctx, d, humanFailure(reason))
+			return s.fail(ctx, d, withHealth(humanFailure(reason), d.StackEvent))
 		}
 		// CloudFormation occasionally stalls an operation with nothing to
 		// show for it. A first creation past the limit is cancelled by
@@ -384,6 +418,23 @@ func (s *Service) pollRollout(ctx context.Context, app domain.App, d domain.Depl
 		// is left to CloudFormation, which finishes or rolls back on its own
 		// while the previous version keeps serving, and the deployment is
 		// marked failed so nobody waits on it.
+		// What the load balancer sees at the health path, once the service
+		// has had a minute: "answered 404" beats "Updating service".
+		var health string
+		if time.Since(d.StartedAt) > time.Minute {
+			health = s.healthDetail(ctx, app)
+		}
+		if time.Since(d.StartedAt) > rolloutTimeout && health != "" {
+			// Not a stall: the app is being replaced over and over because
+			// it never passes its health check. Say so and stop waiting.
+			if strings.HasPrefix(st.Raw, "CREATE_") {
+				if err := s.aws.Stacks.Delete(ctx, s.stackName(app)); err != nil {
+					s.log.Warn("cancel unhealthy creation", "app", app.Name, "err", err)
+				}
+				return s.fail(ctx, d, "The app never became healthy, so its creation was cancelled: "+health)
+			}
+			return s.fail(ctx, d, fmt.Sprintf("The new version has not become healthy after %d minutes: %s The previous version keeps serving; CloudFormation will roll back on its own.", int(rolloutTimeout.Minutes()), health))
+		}
 		if time.Since(d.StartedAt) > rolloutTimeout {
 			if strings.HasPrefix(st.Raw, "CREATE_") {
 				if err := s.aws.Stacks.Delete(ctx, s.stackName(app)); err != nil {
@@ -401,7 +452,11 @@ func (s *Service) pollRollout(ctx context.Context, app domain.App, d domain.Depl
 			}
 			return s.fail(ctx, d, fmt.Sprintf("The rollout was still not finished after %d minutes. The previous version keeps serving; CloudFormation will finish or roll back on its own. Deploy again once the stack settles.", int(rolloutTimeout.Minutes())))
 		}
-		if event := humanStackStatus(st.Raw); st.Raw != "" && d.StackEvent != event {
+		event := humanStackStatus(st.Raw)
+		if health != "" {
+			event += healthSep + health
+		}
+		if st.Raw != "" && d.StackEvent != event {
 			d.StackEvent = event
 			return s.store.UpdateDeployment(ctx, d)
 		}
@@ -421,8 +476,70 @@ func (s *Service) pollRollout(ctx context.Context, app domain.App, d domain.Depl
 		if reason == "" {
 			reason = st.Raw
 		}
-		return s.fail(ctx, d, humanFailure(reason))
+		return s.fail(ctx, d, withHealth(humanFailure(reason), d.StackEvent))
 	}
+}
+
+// waitingForCleanup is the event while a previous attempt's stack operation finishes.
+const waitingForCleanup = "Waiting for the previous attempt to finish cleaning up"
+
+// healthSep joins the stack status and the health detail in StackEvent.
+const healthSep = ". Waiting for the app to become healthy: "
+
+// healthDetail says, in words, what the load balancer sees at the app's
+// health path right now; "" when it sees a healthy target, nothing yet, or
+// the app has no address.
+func (s *Service) healthDetail(ctx context.Context, app domain.App) string {
+	if app.Kind == domain.AppKindJob || s.aws.Targets == nil {
+		return ""
+	}
+	tg, err := s.aws.Stacks.ResourceID(ctx, s.stackName(app), "TargetGroup")
+	if err != nil || tg == "" {
+		return ""
+	}
+	th, err := s.aws.Targets.Health(ctx, tg)
+	if err != nil {
+		return ""
+	}
+	return humanHealth(th, app.HealthPath, app.Port)
+}
+
+var healthCodeRe = regexp.MustCompile(`\[(\d{3})`)
+
+// humanHealth turns a target-health reason into what to do about it.
+func humanHealth(th awsx.TargetHealth, path string, port int) string {
+	if th.Healthy > 0 || th.Unhealthy == 0 {
+		return ""
+	}
+	code := ""
+	if m := healthCodeRe.FindStringSubmatch(th.Description); m != nil {
+		code = m[1]
+	}
+	switch {
+	case th.Reason == "Target.ResponseCodeMismatch" && code == "404":
+		return fmt.Sprintf("the health check at %s answered 404 (not found), so the app does not serve that path. Add the route, or change the health check path under Settings → General.", path)
+	case th.Reason == "Target.ResponseCodeMismatch" && strings.HasPrefix(code, "5"):
+		return fmt.Sprintf("the health check at %s answered %s, so the app is failing on that path; the Logs tab has the error.", path, code)
+	case th.Reason == "Target.ResponseCodeMismatch" && code != "":
+		return fmt.Sprintf("the health check at %s answered %s; it must answer 200 without redirecting or asking for sign-in.", path, code)
+	case th.Reason == "Target.Timeout":
+		return fmt.Sprintf("the health check at %s did not answer in time, so the app may still be starting, or is not listening on port %d.", path, port)
+	case th.Reason == "Target.FailedHealthChecks":
+		return fmt.Sprintf("the app is not answering on port %d at %s.", port, path)
+	}
+	if th.Description != "" {
+		return th.Description + "."
+	}
+	return "the health check is failing."
+}
+
+// withHealth carries the last health detail seen during the rollout onto
+// the failure reason, so "rolled back" says why.
+func withHealth(reason, lastEvent string) string {
+	if i := strings.Index(lastEvent, healthSep); i >= 0 {
+		return reason + " Last seen: " + lastEvent[i+len(healthSep):]
+	}
+	return reason
 }
 
 func (s *Service) finishRollout(ctx context.Context, app domain.App, d domain.Deployment, event string) error {
@@ -441,6 +558,7 @@ func (s *Service) finishRollout(ctx context.Context, app domain.App, d domain.De
 	}
 	s.log.Info("deployment live", "app", app.Name, "deployment", d.Number, "url", s.AppURL(app))
 	s.notifyDeployment(ctx, app, d, notify.EventLive, "")
+	s.startPending(ctx, app.ID)
 	return nil
 }
 
@@ -573,7 +691,7 @@ func humanStackStatus(raw string) string {
 
 func humanFailure(reason string) string {
 	switch {
-	case strings.Contains(reason, "circuit breaker"), strings.Contains(reason, "CircuitBreaker"):
+	case strings.Contains(strings.ToLower(reason), "circuit breaker"), strings.Contains(reason, "CircuitBreaker"):
 		return "The new version never became healthy (health checks failed), so it was rolled back. Check the app listens on $PORT and answers the health path."
 	case strings.Contains(reason, "Priority"):
 		return "Listener rule priority conflict: " + reason

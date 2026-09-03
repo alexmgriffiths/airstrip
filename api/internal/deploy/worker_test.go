@@ -281,6 +281,23 @@ func (f *fakeStore) Audit(_ context.Context, ev domain.AuditEvent) error {
 	return nil
 }
 func (f *fakeStore) SetAppIcon(context.Context, string, []byte, string) error { return nil }
+func (f *fakeStore) GetDeploymentByID(_ context.Context, id string) (domain.Deployment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d, ok := f.deps[id]
+	if !ok {
+		return domain.Deployment{}, store.ErrNotFound
+	}
+	return d, nil
+}
+func (f *fakeStore) SetPendingPush(_ context.Context, id, sha, msg string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a := f.apps[id]
+	a.PendingSHA, a.PendingMessage = sha, msg
+	f.apps[id] = a
+	return nil
+}
 
 func (f *fakeStore) SetAppConfigManaged(_ context.Context, id string, keys []string) error {
 	f.mu.Lock()
@@ -391,6 +408,7 @@ func (s *fakeSSM) ListNames(_ context.Context, prefix string) ([]string, error) 
 type fakeBuild struct {
 	started []map[string]string
 	result  awsx.BuildResult
+	stopped []string
 }
 
 func (b *fakeBuild) Start(_ context.Context, _ string, env map[string]string, tokenParam string) (string, error) {
@@ -400,7 +418,10 @@ func (b *fakeBuild) Start(_ context.Context, _ string, env map[string]string, to
 	return "build-1", nil
 }
 func (b *fakeBuild) Get(context.Context, string) (awsx.BuildResult, error) { return b.result, nil }
-func (b *fakeBuild) Stop(context.Context, string) error                    { return nil }
+func (b *fakeBuild) Stop(_ context.Context, id string) error {
+	b.stopped = append(b.stopped, id)
+	return nil
+}
 
 type fakeStacks struct {
 	mu          sync.Mutex
@@ -410,9 +431,28 @@ type fakeStacks struct {
 	status      awsx.StackStatus
 	deleted     []string
 	lastFailure string
+	resourceID  string
+	cancelled   []string
 }
 
 func (s *fakeStacks) LastFailure(context.Context, string) string { return s.lastFailure }
+func (s *fakeStacks) CancelUpdate(_ context.Context, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelled = append(s.cancelled, name)
+	return nil
+}
+func (s *fakeStacks) ResourceID(context.Context, string, string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resourceID, nil
+}
+
+type fakeTargets struct{ health awsx.TargetHealth }
+
+func (f *fakeTargets) Health(context.Context, string) (awsx.TargetHealth, error) {
+	return f.health, nil
+}
 
 // setStatus is for tests that race a background goroutine against the fake.
 func (s *fakeStacks) setStatus(st awsx.StackStatus) {
@@ -1386,5 +1426,179 @@ func TestStalledRolloutTimesOut(t *testing.T) {
 	d2 = h2.latest(t, app2.ID)
 	if d2.Status() != domain.StatusFailed || !strings.Contains(d2.StackEvent, "previous version keeps serving") || len(h2.stacks.deleted) != 0 {
 		t.Fatalf("stalled update should fail without deleting: %+v deleted=%v", d2, h2.stacks.deleted)
+	}
+}
+
+// While a rollout waits on health checks, the event says what the load
+// balancer sees, and the eventual failure keeps that detail.
+func TestRolloutExplainsFailingHealthCheck(t *testing.T) {
+	h := newHarness(t)
+	targets := &fakeTargets{}
+	h.clients.Targets = targets
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.images.digest = "sha256:img"
+	h.svc.tick(ctx)
+	h.svc.tick(ctx)
+	d := h.latest(t, app.ID)
+	h.store.mu.Lock()
+	aged := h.store.deps[d.ID]
+	aged.StartedAt = time.Now().Add(-2 * time.Minute)
+	h.store.deps[d.ID] = aged
+	h.store.mu.Unlock()
+	h.stacks.resourceID = "arn:tg"
+	targets.health = awsx.TargetHealth{Unhealthy: 1, Reason: "Target.ResponseCodeMismatch", Description: "Health checks failed with these codes: [404]"}
+	h.svc.tick(ctx)
+	d = h.latest(t, app.ID)
+	if !strings.Contains(d.StackEvent, "answered 404 (not found)") || !strings.HasPrefix(d.StackEvent, "Creating service") {
+		t.Fatalf("event should explain the health check: %q", d.StackEvent)
+	}
+	// The circuit breaker rolls it back: the reason keeps the detail.
+	h.stacks.setStatus(awsx.StackStatus{State: awsx.StackInProgress, Raw: "DELETE_IN_PROGRESS", Reason: "Service: Resource handler returned message: circuit breaker triggered"})
+	h.svc.tick(ctx)
+	d = h.latest(t, app.ID)
+	if d.Status() != domain.StatusFailed || !strings.Contains(d.StackEvent, "never became healthy") || !strings.Contains(d.StackEvent, "answered 404") {
+		t.Fatalf("failure should carry the health detail: %q", d.StackEvent)
+	}
+}
+
+func TestHumanHealthWording(t *testing.T) {
+	cases := []struct {
+		th   awsx.TargetHealth
+		want string
+	}{
+		{awsx.TargetHealth{Healthy: 1}, ""},
+		{awsx.TargetHealth{Initial: 1}, ""},
+		{awsx.TargetHealth{Unhealthy: 1, Reason: "Target.ResponseCodeMismatch", Description: "Health checks failed with these codes: [503]"}, "answered 503, so the app is failing"},
+		{awsx.TargetHealth{Unhealthy: 1, Reason: "Target.ResponseCodeMismatch", Description: "Health checks failed with these codes: [302]"}, "without redirecting"},
+		{awsx.TargetHealth{Unhealthy: 1, Reason: "Target.Timeout", Description: "Request timed out"}, "listening on port 8080"},
+	}
+	for _, c := range cases {
+		if got := humanHealth(c.th, "/healthz", 8080); !strings.Contains(got, c.want) {
+			t.Errorf("%+v: got %q, want %q", c.th, got, c.want)
+		}
+	}
+}
+
+func TestHumanFailureMatchesCloudFormationCircuitBreakerText(t *testing.T) {
+	raw := `Service: Resource handler returned message: "Error occurred during operation 'ECS Deployment Circuit Breaker was triggered'."`
+	if got := humanFailure(raw); !strings.Contains(got, "never became healthy") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func pushEvent(sha, msg string) ghapp.PushEvent {
+	var ev ghapp.PushEvent
+	ev.Ref = "refs/heads/main"
+	ev.After = sha
+	ev.Repository.ID = 7
+	ev.Repository.FullName = "fufild/demo"
+	ev.Repository.DefaultBranch = "main"
+	ev.HeadCommit.Message = msg
+	return ev
+}
+
+// A push during a build cancels the build and deploys the newer commit.
+func TestPushDuringBuildSupersedes(t *testing.T) {
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.svc.tick(ctx) // build #1 running
+	h.svc.HandlePush(pushEvent("bbb222", "second"))
+	first := h.store.deps["dep-"+app.ID+"-1"]
+	if first.Status() != domain.StatusFailed || !strings.Contains(first.StackEvent, "Superseded by a newer push") || len(h.build.stopped) != 1 {
+		t.Fatalf("first build should be stopped and superseded: %+v stopped=%v", first, h.build.stopped)
+	}
+	d := h.latest(t, app.ID)
+	if d.Number != 2 || d.CommitSHA != "bbb222" || d.Trigger != domain.TriggerPush {
+		t.Fatalf("newer push should be deploying: %+v", d)
+	}
+	if !hasAction(h.auditActions(), "deploy.superseded") {
+		t.Fatal("supersede must be audited")
+	}
+}
+
+// A push during a rollout waits, then deploys as soon as the rollout ends.
+func TestPushDuringRolloutIsQueued(t *testing.T) {
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.images.digest = "sha256:one"
+	h.svc.tick(ctx)
+	h.svc.tick(ctx) // rolling out
+	h.svc.HandlePush(pushEvent("ccc333", "third"))
+	if got, _ := h.store.GetAppByID(ctx, app.ID); got.PendingSHA != "ccc333" {
+		t.Fatalf("push should be queued: %+v", got)
+	}
+	if len(h.store.deps) != 1 {
+		t.Fatal("no second deployment while the rollout runs")
+	}
+	h.stacks.setStatus(awsx.StackStatus{State: awsx.StackComplete})
+	h.svc.tick(ctx) // live, then the queued push starts
+	d := h.latest(t, app.ID)
+	if d.Number != 2 || d.CommitSHA != "ccc333" || d.FinishedAt != nil {
+		t.Fatalf("queued push should deploy after the rollout: %+v", d)
+	}
+	if got, _ := h.store.GetAppByID(ctx, app.ID); got.PendingSHA != "" {
+		t.Fatal("pending push must be cleared once started")
+	}
+}
+
+func TestCancelBuildAndRollouts(t *testing.T) {
+	ctx := context.Background()
+	// A running build.
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	h.svc.tick(ctx)
+	d, err := h.svc.Cancel(ctx, actor, app, h.latest(t, app.ID))
+	if err != nil || d.Status() != domain.StatusFailed || !strings.Contains(d.StackEvent, "Cancelled by "+actor.Email) || len(h.build.stopped) != 1 {
+		t.Fatalf("cancel build: %v %+v", err, d)
+	}
+	if _, err := h.svc.Cancel(ctx, actor, app, d); !errors.Is(err, ErrNotInProgress) {
+		t.Fatalf("cancelling a finished deployment: %v", err)
+	}
+
+	// A first creation rolling out: the stack is deleted.
+	h2 := newHarness(t)
+	app2 := h2.createApp(t, false)
+	h2.images.digest = "sha256:x"
+	h2.svc.tick(ctx)
+	h2.svc.tick(ctx)
+	d2, err := h2.svc.Cancel(ctx, actor, app2, h2.latest(t, app2.ID))
+	if err != nil || !strings.Contains(d2.StackEvent, "half-made stack") || len(h2.stacks.deleted) != 1 {
+		t.Fatalf("cancel creation: %v %+v deleted=%v", err, d2, h2.stacks.deleted)
+	}
+	// The next deploy waits until the delete has finished.
+	h2.stacks.setStatus(awsx.StackStatus{State: awsx.StackInProgress, Raw: "DELETE_IN_PROGRESS"})
+	if _, err := h2.svc.Trigger(ctx, app2, domain.TriggerManual, actor.Email, "abc123", "again", "sha256:x"); err != nil {
+		t.Fatal(err)
+	}
+	h2.svc.tick(ctx)
+	if d := h2.latest(t, app2.ID); d.StackEvent != waitingForCleanup || len(h2.stacks.deployed) != 1 {
+		t.Fatalf("should wait for the delete: %+v deployed=%v", d, h2.stacks.deployed)
+	}
+	h2.stacks.setStatus(awsx.StackStatus{State: awsx.StackMissing})
+	h2.svc.tick(ctx)
+	if len(h2.stacks.deployed) != 2 {
+		t.Fatal("should deploy once the old stack is gone")
+	}
+
+	// An update rolling out: CloudFormation is asked to roll back.
+	h3 := newHarness(t)
+	app3 := h3.createApp(t, false)
+	h3.images.digest = "sha256:y"
+	h3.svc.tick(ctx)
+	h3.svc.tick(ctx)
+	h3.stacks.setStatus(awsx.StackStatus{State: awsx.StackComplete})
+	h3.svc.tick(ctx) // live; app active
+	live, _ := h3.store.GetAppByID(ctx, app3.ID)
+	if _, err := h3.svc.Trigger(ctx, live, domain.TriggerManual, actor.Email, "abc123", "again", "sha256:y"); err != nil {
+		t.Fatal(err)
+	}
+	h3.stacks.setStatus(awsx.StackStatus{State: awsx.StackInProgress, Raw: "UPDATE_IN_PROGRESS"})
+	h3.svc.tick(ctx)
+	d3, err := h3.svc.Cancel(ctx, actor, live, h3.latest(t, app3.ID))
+	if err != nil || !strings.Contains(d3.StackEvent, "rolling back to the previous version") || len(h3.stacks.cancelled) != 1 || len(h3.stacks.deleted) != 0 {
+		t.Fatalf("cancel update: %v %+v cancelled=%v deleted=%v", err, d3, h3.stacks.cancelled, h3.stacks.deleted)
 	}
 }

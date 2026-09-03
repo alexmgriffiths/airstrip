@@ -39,6 +39,7 @@ var (
 	// decides otherwise.
 	ErrPublicNeedsAdmin   = errors.New("making an app reachable without signing in is an admin action; ask an admin to make it public under Settings → Sign-in")
 	ErrRepoAlreadyAllowed = errors.New("this repository is already deployable")
+	ErrNotInProgress      = errors.New("that deployment is not in progress")
 )
 
 // Provisioner is what deploy needs from the database provisioner.
@@ -1051,7 +1052,7 @@ func (s *Service) HandlePush(ev ghapp.PushEvent) {
 	}
 	d, err := s.Trigger(ctx, app, domain.TriggerPush, "github", ev.After, ghappFirstLine(ev.HeadCommit.Message), "")
 	if errors.Is(err, ErrBusy) {
-		s.log.Info("push ignored, deployment in progress", "app", app.Name)
+		s.pushWhileBusy(ctx, app, ev.After, ghappFirstLine(ev.HeadCommit.Message))
 		return
 	}
 	if err != nil {
@@ -1059,6 +1060,95 @@ func (s *Service) HandlePush(ev ghapp.PushEvent) {
 		return
 	}
 	s.audit(ctx, domain.User{}, "deploy.push", &app, map[string]any{"number": d.Number, "sha": ev.After})
+}
+
+// pushWhileBusy decides what a push means while a deployment is running.
+// During a build the newer commit wins: the build is cancelled and the new
+// commit deploys now. During a rollout the push waits and deploys as soon as
+// the rollout ends, so nothing is ever dropped.
+func (s *Service) pushWhileBusy(ctx context.Context, app domain.App, sha, message string) {
+	cur, ok := s.inProgress(ctx, app.ID)
+	if ok && (cur.BuildStatus == domain.PhasePending || cur.BuildStatus == domain.PhaseRunning) {
+		if err := s.cancel(ctx, app, cur, "Superseded by a newer push ("+shortSHA(sha)+")", "deploy.superseded", domain.User{}); err != nil {
+			s.log.Error("supersede build", "app", app.Name, "err", err)
+			return
+		}
+		d, err := s.Trigger(ctx, app, domain.TriggerPush, "github", sha, message, "")
+		if err != nil {
+			s.log.Error("trigger after supersede", "app", app.Name, "err", err)
+			return
+		}
+		s.audit(ctx, domain.User{}, "deploy.push", &app, map[string]any{"number": d.Number, "sha": sha, "superseded": cur.Number})
+		return
+	}
+	if err := s.store.SetPendingPush(ctx, app.ID, sha, message); err != nil {
+		s.log.Error("queue push", "app", app.Name, "err", err)
+		return
+	}
+	s.log.Info("push queued behind the current rollout", "app", app.Name, "sha", sha)
+	s.audit(ctx, domain.User{}, "deploy.push_queued", &app, map[string]any{"sha": sha})
+}
+
+// inProgress is the app's running deployment, if any.
+func (s *Service) inProgress(ctx context.Context, appID string) (domain.Deployment, bool) {
+	deps, err := s.store.ListInProgress(ctx)
+	if err != nil {
+		return domain.Deployment{}, false
+	}
+	for _, d := range deps {
+		if d.AppID == appID {
+			return d, true
+		}
+	}
+	return domain.Deployment{}, false
+}
+
+// Cancel stops a deployment where it is: a running build is stopped; a
+// first creation still rolling out has its half-made stack deleted; an
+// update rolling out is rolled back by CloudFormation while the previous
+// version keeps serving.
+func (s *Service) Cancel(ctx context.Context, actor domain.User, app domain.App, d domain.Deployment) (domain.Deployment, error) {
+	if !d.InProgress() {
+		return domain.Deployment{}, ErrNotInProgress
+	}
+	if err := s.cancel(ctx, app, d, "Cancelled by "+actor.Email, "deploy.cancel", actor); err != nil {
+		return domain.Deployment{}, err
+	}
+	return s.store.GetDeploymentByID(ctx, d.ID)
+}
+
+func (s *Service) cancel(ctx context.Context, app domain.App, d domain.Deployment, reason, action string, actor domain.User) error {
+	if s.aws == nil {
+		return ErrAWSUnavailable
+	}
+	switch {
+	case d.BuildStatus == domain.PhaseRunning && d.BuildID != "":
+		if err := s.aws.Build.Stop(ctx, d.BuildID); err != nil {
+			s.log.Warn("stop build", "app", app.Name, "build", d.BuildID, "err", err)
+		}
+		reason += "; the build was stopped"
+	case d.RolloutStatus == domain.PhaseRunning:
+		if app.Status == domain.AppStatusNew {
+			if err := s.aws.Stacks.Delete(ctx, s.stackName(app)); err != nil {
+				return fmt.Errorf("cancel creation: %w", err)
+			}
+			reason += "; the half-made stack is being removed"
+		} else {
+			if err := s.aws.Stacks.CancelUpdate(ctx, s.stackName(app)); err != nil {
+				s.log.Warn("cancel stack update", "app", app.Name, "err", err)
+			}
+			reason += "; CloudFormation is rolling back to the previous version, which keeps serving"
+		}
+	}
+	s.audit(ctx, actor, action, &app, map[string]any{"number": d.Number, "reason": reason})
+	return s.fail(ctx, d, reason)
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
 }
 
 func ghappFirstLine(s string) string {

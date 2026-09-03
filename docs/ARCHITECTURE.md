@@ -158,7 +158,11 @@ reads those lines back with a filtered CloudWatch query once the build ends.
 ### Push to default branch
 
 1. GitHub delivers `push`; signature is verified against the webhook secret.
-2. Non-default-branch and delete events are acknowledged and ignored.
+2. Non-default-branch and delete events are acknowledged and ignored. A push
+   that arrives while a build is running cancels that build and deploys the
+   newer commit (`deploy.superseded`); one that arrives during a rollout is
+   queued on the app and deploys the moment the rollout ends
+   (`deploy.push_queued`). A push is never dropped.
 3. A `Deployment` row is created and a CodeBuild build started with the app's
    plan as environment overrides plus a fresh installation token. If an image
    tagged with that commit already exists in ECR (a retry after a failed
@@ -178,7 +182,13 @@ reads those lines back with a filtered CloudWatch query once the build ends.
    attempt is removed (audited as `storage.orphan_removed`); a bucket with
    files in it blocks the creation with a plain reason instead. ECS performs a rolling
    deployment with a circuit breaker; failure rolls back automatically.
-5. The UI polls deployment status and streams CloudWatch logs.
+5. The UI polls deployment status and streams CloudWatch logs. While a
+   rollout waits on health checks, the control plane reads the target
+   group's health and says what the load balancer sees ("the health check
+   at /healthz answered 404 (not found), so the app does not serve that
+   path"); a rollback keeps that detail as the reason. A creation that is
+   still unhealthy at the 25-minute limit is cancelled with the same
+   explanation.
 
 ### Env vars
 

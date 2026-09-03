@@ -93,6 +93,8 @@ export const api = {
   deployment: (name: string, n: number) => request<Deployment>('GET', `/api/v1/apps/${enc(name)}/deployments/${n}`),
   rollback: (name: string, n: number) =>
     request<Deployment>('POST', `/api/v1/apps/${enc(name)}/deployments/${n}/rollback`),
+  cancelDeployment: (name: string, n: number) =>
+    request<Deployment>('POST', `/api/v1/apps/${enc(name)}/deployments/${n}/cancel`),
   buildLogs: (name: string, n: number) => request<LogLines>('GET', `/api/v1/apps/${enc(name)}/deployments/${n}/logs`),
   logs: (name: string, since?: string | null, limit = 200, task?: string | null) =>
     request<LogLines>('GET', `/api/v1/apps/${enc(name)}/logs${q({ limit, since, task })}`),

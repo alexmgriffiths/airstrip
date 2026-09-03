@@ -196,6 +196,7 @@ of stopping.
 | GET | `/api/v1/apps/{name}/deployments` | `Deployment[]`, newest first. |
 | GET | `/api/v1/apps/{name}/deployments/{number}` | `Deployment` |
 | POST | `/api/v1/apps/{name}/deployments/{number}/rollback` | Redeploys that deployment's image → `202 Deployment`. Only for deployments with `imageUri`. |
+| POST | `/api/v1/apps/{name}/deployments/{number}/cancel` | Stops a deployment in progress → `202 Deployment`, marked failed with "Cancelled by …". A running build is stopped; a first creation has its half-made stack deleted; an update is rolled back by CloudFormation while the previous version keeps serving. `409` if it already finished. Audited as `deploy.cancel`. |
 | GET | `/api/v1/apps/{name}/deployments/{number}/logs` | `LogLines` from the build. |
 | GET | `/api/v1/apps/{name}/logs?limit=200&since=` | `LogLines` from the running containers. `since` is RFC 3339. |
 | GET | `/api/v1/apps/{name}/env` | `EnvVar[]` (keys only, never values). |

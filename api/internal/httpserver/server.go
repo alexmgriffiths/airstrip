@@ -115,6 +115,7 @@ func (s *Server) routes() {
 	m.Handle("GET /api/v1/apps/{name}/deployments/{number}", user(s.withApp(s.handleGetDeployment)))
 	m.Handle("POST /api/v1/apps/{name}/deployments/{number}/rollback", user(s.withApp(s.handleRollback)))
 	m.Handle("GET /api/v1/apps/{name}/deployments/{number}/logs", user(s.withApp(s.handleBuildLogs)))
+	m.Handle("POST /api/v1/apps/{name}/deployments/{number}/cancel", user(s.withApp(s.handleCancelDeployment)))
 	m.Handle("GET /api/v1/apps/{name}/logs", user(s.withApp(s.handleRuntimeLogs)))
 	m.Handle("GET /api/v1/apps/{name}/env", user(s.withApp(s.handleListEnv)))
 	m.Handle("PUT /api/v1/apps/{name}/env", user(s.withApp(s.handleSetEnv)))
@@ -295,7 +296,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, deploy.ErrRepoAlreadyAllowed):
 		writeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, deploy.ErrNotAttached):
+	case errors.Is(err, deploy.ErrNotAttached), errors.Is(err, deploy.ErrNotInProgress):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		s.log.Error("request failed", "err", err)
