@@ -26,7 +26,7 @@ export function Settings() {
   const { app, reloadApp } = useApp()
   const isJob = app.kind === 'job'
   const index = indexAll.filter((i) => !(isJob && i.id === 'signin'))
-  const { meta } = useSession()
+  const { me, meta } = useSession()
   const toast = useToast()
   const navigate = useNavigate()
   const { hash } = useLocation()
@@ -70,7 +70,7 @@ export function Settings() {
         )}
         <GeneralSection app={app} onSave={save} />
         <BuildSection app={app} onSave={save} />
-        {!isJob && <SignInSection app={app} gating={meta.authGating} onSave={save} />}
+        {!isJob && <SignInSection app={app} gating={meta.authGating} isAdmin={me.role === 'admin'} onSave={save} />}
         <SizeSection app={app} onSave={save} />
         <VariablesSection
           vars={env.data}

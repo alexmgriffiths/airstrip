@@ -35,6 +35,28 @@ export type Repo = {
 
 export type AllowRule = { pattern: string; note: string; addedBy: string; addedAt: string }
 
+/** A member's ask for a repository to be made deployable; one per repo, newest first, gone once a rule covers it. */
+export type AllowRequest = { repo: string; by: string; note: string; at: string; count: number }
+
+/** A vulnerability id an admin decided does not block builds, on any app. */
+export type ScanAllow = { id: string; note: string; addedBy: string; addedAt: string }
+
+/** One thing the security scan reported about an image, with plain-words advice. */
+export type ScanFinding = {
+  kind: 'vuln' | 'secret'
+  id: string
+  package: string
+  path: string
+  installed: string
+  fixed: string
+  severity: 'HIGH' | 'CRITICAL' | string
+  title: string
+  url: string
+  line: number
+  allowed: boolean
+  advice: string
+}
+
 export type Builder = 'dockerfile' | 'buildpacks' | 'static'
 
 export type Plan = {
@@ -94,6 +116,10 @@ export type Deployment = {
   rolloutStatus: Phase
   imageUri: string
   scanPassed: boolean | null
+  /** What the scan reported: blocking findings plus any an admin allowed. Empty for a clean scan. */
+  scanFindings: ScanFinding[]
+  /** One-line plain-words explanation of the scan result; empty when there is nothing to say. */
+  scanSummary: string
   stackEvent: string
   startedAt: string
   finishedAt: string | null

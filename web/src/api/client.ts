@@ -1,4 +1,5 @@
 import type {
+  AllowRequest,
   AllowRule,
   App,
   AuditEvent,
@@ -21,6 +22,7 @@ import type {
   Presigned,
   Repo,
   Role,
+  ScanAllow,
   StorageListing,
   StorageObject,
   UpdateApp,
@@ -78,6 +80,7 @@ export const api = {
 
   repos: () => request<Repo[]>('GET', '/api/v1/repos'),
   plan: (repoId: number, rootDir?: string) => request<Plan>('GET', `/api/v1/repos/${repoId}/plan${q({ rootDir })}`),
+  requestRepo: (repoId: number, note: string) => request<void>('POST', `/api/v1/repos/${repoId}/request`, { note }),
 
   apps: () => request<App[]>('GET', '/api/v1/apps'),
   createApp: (body: CreateApp) => request<App>('POST', '/api/v1/apps', body),
@@ -140,4 +143,9 @@ export const api = {
   allowlist: () => request<AllowRule[]>('GET', '/api/v1/admin/allowlist'),
   addAllow: (pattern: string, note: string) => request<AllowRule[]>('POST', '/api/v1/admin/allowlist', { pattern, note }),
   removeAllow: (pattern: string) => request<void>('DELETE', `/api/v1/admin/allowlist/${enc(pattern)}`),
+  allowRequests: () => request<AllowRequest[]>('GET', '/api/v1/admin/allowlist/requests'),
+  scanAllowlist: () => request<ScanAllow[]>('GET', '/api/v1/admin/scan-allowlist'),
+  addScanAllow: (id: string, note: string, where?: { appName: string; deployment: number }) =>
+    request<ScanAllow[]>('POST', '/api/v1/admin/scan-allowlist', { id, note, ...(where ?? {}) }),
+  removeScanAllow: (id: string) => request<void>('DELETE', `/api/v1/admin/scan-allowlist/${enc(id)}`),
 }

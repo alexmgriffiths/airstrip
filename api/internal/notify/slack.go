@@ -133,6 +133,16 @@ func fmtDuration(d time.Duration) string {
 	return fmt.Sprintf("%dm %ds", s/60, s%60)
 }
 
+// AllowRequest tells the admins someone wants a repository made deployable.
+func AllowRequest(by, repo, note, adminURL string) Message {
+	text := fmt.Sprintf("🙋 *%s wants to deploy `%s`.*", by, repo)
+	if note != "" {
+		text += "\n> " + strings.ReplaceAll(note, "\n", "\n> ")
+	}
+	text += fmt.Sprintf("\nAllow it under <%s|Admin → Deployable repositories>.", adminURL)
+	return Message{Text: by + " wants to deploy " + repo, Blocks: []map[string]any{{"type": "section", "text": mrkdwn(text)}}}
+}
+
 // Test is the message "Send a test" posts.
 func Test(by string) Message {
 	return Message{Text: "Runway is connected.", Blocks: []map[string]any{{"type": "section", "text": mrkdwn("👋 *Runway is connected.* Deployment updates for every app will land here. Test sent by " + by + ".")}}}

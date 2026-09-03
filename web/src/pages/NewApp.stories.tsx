@@ -34,6 +34,7 @@ function ConfigureDemo() {
   const [config, setConfig] = useState<NewAppConfig>(defaultConfig(fx.repos[1]))
   return (
     <Configure
+      isAdmin
       repo={fx.repos[1]}
       meta={fx.meta}
       config={config}

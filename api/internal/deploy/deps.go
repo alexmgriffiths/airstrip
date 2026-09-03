@@ -45,6 +45,13 @@ type Store interface {
 	ListCronJobs(ctx context.Context, appID string) ([]domain.CronJob, error)
 
 	ListAllowlist(ctx context.Context) ([]domain.AllowRule, error)
+	// ListAuditByAction returns recent events of one kind, newest first
+	// (pending allowlist requests are read back from the audit log).
+	ListAuditByAction(ctx context.Context, action string, limit int) ([]domain.AuditEvent, error)
+
+	// ListScanAllowlist is the admins' per-vulnerability allow list, handed
+	// to every build as TRIVY_ALLOW.
+	ListScanAllowlist(ctx context.Context) ([]domain.ScanAllow, error)
 }
 
 // GitHub is the slice of the GitHub App client the deploy service uses.

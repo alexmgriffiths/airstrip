@@ -56,6 +56,24 @@ type Repo = {
 };
 ```
 
+`POST /api/v1/repos/{repoId}/request` with `{ "note": "what it is for" }`
+asks the admins to allow a repository that no rule matches: an
+`allowlist.request` audit row, and a Slack post when a webhook is
+configured. `204`; `409` if the repository is already deployable.
+
+### Allowlist policy
+
+- Nothing deploys unless a rule allows its repository. An empty list allows nothing.
+- The rule is checked when an app is created **and at the start of every
+  deployment** (push, deploy now, rollback, a settings redeploy). Removing a
+  rule stops the apps behind it on their next deployment: the deployment is
+  recorded as failed with the reason, audited as `deploy.blocked`, and the
+  Slack card says so.
+- Prefer exact names (`org/name`) for one-offs and a naming prefix
+  (`sandbox-*`) for the standing policy. `*` is accepted but flagged.
+- Members who pick a repository that is not allowed can ask from the wizard;
+  the request lands on the Admin page (and in Slack) with a one-click "Allow".
+
 `GET /api/v1/repos/{repoId}/plan?rootDir=` runs framework detection against
 the head of the default branch and returns the proposed build plan.
 
@@ -137,20 +155,44 @@ type Deployment = {
   rolloutStatus: "pending" | "running" | "succeeded" | "failed" | "skipped";
   imageUri: string;          // "" until the build pushed
   scanPassed: boolean | null;
-  stackEvent: string;        // last CloudFormation status reason, for display
+  scanFindings: ScanFinding[]; // what the scan reported; [] for a clean scan
+  scanSummary: string;       // one plain-words line about the scan; "" when there is nothing to say
+  stackEvent: string;        // last CloudFormation status reason, for display; the scan summary when the scan blocked the build
   startedAt: string;
   finishedAt: string | null;
 };
+
+// One finding from the image scan, with advice written for the person who
+// pushed: which package, what to update to, and the command to run.
+type ScanFinding = {
+  kind: "vuln" | "secret";
+  id: string;                // "CVE-2023-44270", "GHSA-…", or a secret rule id like "aws-access-key-id"
+  package: string;           // vuln only
+  path: string;              // package file, base image, or the source file holding the secret
+  installed: string; fixed: string;   // vuln only; fixed may list several versions
+  severity: "HIGH" | "CRITICAL";
+  title: string; url: string;
+  line: number;              // secrets: line in path
+  allowed: boolean;          // an admin allowed this id; reported, did not block
+  advice: string;            // plain words, `code` spans in backticks
+};
 ```
+
+The security scan blocks a build on any HIGH or CRITICAL vulnerability with
+a fix available in the app's own code, dependencies or OS packages, and on
+any secret in its files. Findings are read back from the build log and kept
+on the deployment. An admin can allow a vulnerability id (never a secret)
+under **Allowed vulnerabilities** below; the next build reports it instead
+of stopping.
 
 | Method | Path | Body / Notes |
 |---|---|---|
 | GET | `/api/v1/apps` | `App[]`. Members get their own, admins get all. |
 | POST | `/api/v1/apps` | `CreateApp` below → `201 App`. Provisions ECR, SSM prefix, optional database, and enqueues the first deployment. |
 | GET | `/api/v1/apps/{name}` | `App` |
-| PATCH | `/api/v1/apps/{name}` | Any subset of `rootDir, builder, buildCommand, startCommand, outputDir, port, healthPath, cpu, memoryMb, replicas, requireAuth`. Returns `App`. Only a `requireAuth` change redeploys by itself. |
+| PATCH | `/api/v1/apps/{name}` | Any subset of `rootDir, builder, buildCommand, startCommand, outputDir, port, healthPath, cpu, memoryMb, replicas, requireAuth`. Returns `App`. Only a `requireAuth` change redeploys by itself. `requireAuth: false` (making the app public) is `403` unless the caller is an admin; it is audited as `app.public`. |
 | DELETE | `/api/v1/apps/{name}` | `202`. Deletes the stack, ECR repo, SSM prefix, and database. |
-| POST | `/api/v1/apps/{name}/deploy` | Deploy the current head of the default branch → `202 Deployment`. |
+| POST | `/api/v1/apps/{name}/deploy` | Deploy the current head of the default branch → `202 Deployment`. If that commit was already built and pushed, the build is skipped (`buildStatus: "skipped"`) and the rollout reuses the image. |
 | GET | `/api/v1/apps/{name}/deployments` | `Deployment[]`, newest first. |
 | GET | `/api/v1/apps/{name}/deployments/{number}` | `Deployment` |
 | POST | `/api/v1/apps/{name}/deployments/{number}/rollback` | Redeploys that deployment's image → `202 Deployment`. Only for deployments with `imageUri`. |
@@ -290,7 +332,7 @@ type CreateApp = {
   memoryMb?: number;
   replicas?: 0 | 1 | 2;
   wantDatabase?: boolean;
-  requireAuth?: boolean;     // 503 if meta.authGating is false; ignored for job apps
+  requireAuth?: boolean;     // omitted: on whenever meta.authGating is true. true with authGating false: 503. false: 403 unless admin (audited as app.public). Ignored for job apps
   kind?: "web" | "job";     // default web
   schedule?: string;         // required for job: "every 15 minutes", "0 9 * * 1-5", rate(...) or cron(...)
   timeoutMinutes?: number;   // job apps: default 60, max 360
@@ -323,6 +365,9 @@ type AuditEvent = {
 // Shell-style glob matched case-insensitively against the repo name
 // ("sandbox-*"), or against "org/name" when the pattern contains a slash.
 type AllowRule = { pattern: string; note: string; addedBy: string; addedAt: string };
+type AllowRequest = { repo: string; by: string; note: string; at: string; count: number };
+// A vulnerability id that no longer blocks builds, on any app.
+type ScanAllow = { id: string; note: string; addedBy: string; addedAt: string };
 ```
 
 Creating an app or fetching a plan for a repository that no rule matches

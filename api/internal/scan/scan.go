@@ -1,0 +1,241 @@
+// Package scan reads the security scan's verdict back out of a build log and
+// explains it in plain words: what was found, in which package, and what the
+// person who pushed can do about it. The buildspec writes one RUNWAY_FINDING
+// line per finding and one RUNWAY_SCAN line with the totals; nothing else in
+// the log is looked at.
+package scan
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"runway/api/internal/domain"
+)
+
+const (
+	FindingPrefix = "RUNWAY_FINDING "
+	VerdictPrefix = "RUNWAY_SCAN "
+	// LogFilter is the CloudWatch filter pattern that returns only those lines.
+	LogFilter = `?"RUNWAY_FINDING " ?"RUNWAY_SCAN "`
+	maxStored = 200
+)
+
+// Verdict is the totals line.
+type Verdict struct {
+	Total   int `json:"total"`
+	Blocked int `json:"blocked"`
+	Allowed int `json:"allowed"`
+}
+
+// Parse pulls findings and the verdict out of log lines. The verdict is nil
+// when the gate never wrote one (the build died earlier, or the log has not
+// caught up yet).
+func Parse(lines []string) ([]domain.ScanFinding, *Verdict) {
+	var findings []domain.ScanFinding
+	var verdict *Verdict
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		switch {
+		case strings.HasPrefix(line, FindingPrefix):
+			var f domain.ScanFinding
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, FindingPrefix)), &f); err == nil && f.ID != "" {
+				if len(findings) < maxStored {
+					findings = append(findings, f)
+				}
+			}
+		case strings.HasPrefix(line, VerdictPrefix):
+			var v Verdict
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, VerdictPrefix)), &v); err == nil {
+				verdict = &v
+			}
+		}
+	}
+	sort.SliceStable(findings, func(i, j int) bool {
+		// Blocking first, then critical before high, then by package.
+		if findings[i].Allowed != findings[j].Allowed {
+			return !findings[i].Allowed
+		}
+		if findings[i].Severity != findings[j].Severity {
+			return findings[i].Severity == "CRITICAL"
+		}
+		return findings[i].Package < findings[j].Package
+	})
+	return findings, verdict
+}
+
+// AllowEnv renders the admin allow list the way the buildspec expects it:
+// ids separated by spaces.
+func AllowEnv(rules []domain.ScanAllow) string {
+	ids := make([]string, 0, len(rules))
+	for _, r := range rules {
+		ids = append(ids, r.ID)
+	}
+	return strings.Join(ids, " ")
+}
+
+// Summary is the one-line reason shown on the deployment and in Slack.
+// blocked is what the gate decided; it can be false with findings present
+// when every one of them was allowed.
+func Summary(findings []domain.ScanFinding, blocked bool) string {
+	var block, allowed []domain.ScanFinding
+	for _, f := range findings {
+		if f.Allowed {
+			allowed = append(allowed, f)
+		} else {
+			block = append(block, f)
+		}
+	}
+	if !blocked {
+		if len(allowed) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("Security scan passed. %s allowed by an admin and reported below.", countOf(len(allowed), "finding"))
+	}
+	if len(block) == 0 {
+		return "The security scan blocked this build, but its findings could not be read from the build log. Open the build log for the scan table."
+	}
+	var secrets, deps, os int
+	for _, f := range block {
+		switch {
+		case f.Kind == "secret":
+			secrets++
+		case f.Class == "os-pkgs":
+			os++
+		default:
+			deps++
+		}
+	}
+	var parts []string
+	if secrets > 0 {
+		parts = append(parts, countOf(secrets, "secret")+" in the app's files")
+	}
+	if deps > 0 {
+		parts = append(parts, countOf(deps, "known vulnerability")+" in the app's dependencies with a fix available")
+	}
+	if os > 0 {
+		parts = append(parts, countOf(os, "known vulnerability")+" in the base image's system packages")
+	}
+	s := "The security scan blocked this build: " + joinNatural(parts) + "."
+	if deps > 0 || os > 0 {
+		s += " Each one below says what to update."
+	}
+	if len(allowed) > 0 {
+		s += fmt.Sprintf(" (%s allowed by an admin and not counted.)", countOf(len(allowed), "other finding"))
+	}
+	return s
+}
+
+// Advice says, for one finding, what to do next in the words of the
+// ecosystem it came from. It never assumes the reader knows what a CVE is.
+func Advice(f domain.ScanFinding) string {
+	if f.Kind == "secret" {
+		where := f.Path
+		if f.Line > 0 {
+			where = fmt.Sprintf("%s (line %d)", f.Path, f.Line)
+		}
+		return fmt.Sprintf("A %s is checked into %s. Remove it from the repository, rotate it, and put the value under Settings → Variables instead; the app reads it as an environment variable.", lower(f.Title, "secret"), where)
+	}
+	fix := pickFix(f.Installed, f.Fixed)
+	pkg := f.Package
+	if f.Allowed {
+		return fmt.Sprintf("Allowed by an admin, so it did not block this build. The fix is still to update %s to %s.", pkg, orLater(fix))
+	}
+	switch {
+	case f.Class == "os-pkgs":
+		return fmt.Sprintf("%s is a system package in the base image, not part of your code. Deploying again usually picks up a newer base image with the fix; if it keeps failing, an admin can allow %s while the base image catches up.", pkg, f.ID)
+	case f.Type == "node-pkg" || strings.HasSuffix(f.Path, "package-lock.json") || strings.HasSuffix(f.Path, "package.json") || strings.HasSuffix(f.Path, "yarn.lock") || strings.HasSuffix(f.Path, "pnpm-lock.yaml"):
+		if fix == "" {
+			return fmt.Sprintf("Update %s to a version without this problem. If it is not in your package.json directly, another package brought it in.", pkg)
+		}
+		return fmt.Sprintf("Update %s to %s: run `npm install %s@%s` and push. If %s is not in your package.json, another package brought it in; add `\"overrides\": { \"%s\": \"^%s\" }` to package.json, run `npm install`, and push.", pkg, orLater(fix), pkg, fix, pkg, pkg, fix)
+	case f.Type == "gomod" || f.Type == "gobinary" || strings.HasSuffix(f.Path, "go.mod"):
+		if fix == "" {
+			return fmt.Sprintf("Update %s to a version without this problem and run `go mod tidy`.", pkg)
+		}
+		return fmt.Sprintf("Update %s to %s: run `go get %s@v%s` then `go mod tidy`, and push.", pkg, fix, pkg, strings.TrimPrefix(fix, "v"))
+	case f.Type == "python-pkg" || strings.HasSuffix(f.Path, "requirements.txt") || strings.HasSuffix(f.Path, "poetry.lock") || strings.HasSuffix(f.Path, "Pipfile.lock"):
+		return fmt.Sprintf("Update %s to %s in requirements.txt (or pyproject.toml), reinstall, and push.", pkg, orLater(fix))
+	case f.Type == "gemspec" || f.Type == "bundler" || strings.HasSuffix(f.Path, "Gemfile.lock"):
+		return fmt.Sprintf("Update %s to %s: run `bundle update %s` and push.", pkg, orLater(fix), pkg)
+	case f.Type == "composer" || strings.HasSuffix(f.Path, "composer.lock"):
+		return fmt.Sprintf("Update %s to %s: run `composer update %s` and push.", pkg, orLater(fix), pkg)
+	case f.Type == "jar" || f.Type == "pom" || f.Type == "gradle":
+		return fmt.Sprintf("Update %s to %s in your build file and push.", pkg, orLater(fix))
+	case f.Type == "cargo":
+		return fmt.Sprintf("Update %s to %s: run `cargo update -p %s` and push.", pkg, orLater(fix), pkg)
+	}
+	if fix == "" {
+		return fmt.Sprintf("Update %s to a version without this problem and push.", pkg)
+	}
+	return fmt.Sprintf("Update %s to %s and push.", pkg, orLater(fix))
+}
+
+// pickFix chooses one version out of Trivy's "8.4.31, 7.0.36" list: the one
+// on the same major as what is installed, else the first.
+func pickFix(installed, fixed string) string {
+	var versions []string
+	for _, v := range strings.Split(fixed, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			versions = append(versions, v)
+		}
+	}
+	if len(versions) == 0 {
+		return ""
+	}
+	if major := majorOf(installed); major != "" {
+		for _, v := range versions {
+			if majorOf(v) == major {
+				return v
+			}
+		}
+	}
+	return versions[0]
+}
+
+func majorOf(v string) string {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if i := strings.IndexAny(v, ".-+"); i > 0 {
+		return v[:i]
+	}
+	return v
+}
+
+func orLater(fix string) string {
+	if fix == "" {
+		return "a fixed version"
+	}
+	return fix + " or later"
+}
+
+func lower(s, fallback string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return fallback
+	}
+	return strings.ToLower(s[:1]) + s[1:]
+}
+
+func countOf(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	plural := noun + "s"
+	if strings.HasSuffix(noun, "y") {
+		plural = noun[:len(noun)-1] + "ies"
+	}
+	return fmt.Sprintf("%d %s", n, plural)
+}
+
+func joinNatural(parts []string) string {
+	switch len(parts) {
+	case 0:
+		return ""
+	case 1:
+		return parts[0]
+	case 2:
+		return parts[0] + " and " + parts[1]
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + ", and " + parts[len(parts)-1]
+}

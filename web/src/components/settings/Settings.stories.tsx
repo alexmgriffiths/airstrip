@@ -18,8 +18,8 @@ type Story = StoryObj<typeof meta>
 export const General: Story = { args: { id: 'x', title: '' }, render: () => <GeneralSection app={fx.echo} onSave={wait} /> }
 export const Build: Story = { args: { id: 'x', title: '' }, render: () => <BuildSection app={fx.echo} onSave={wait} /> }
 export const BuildStatic: Story = { args: { id: 'x', title: '' }, render: () => <BuildSection app={fx.hello} onSave={wait} /> }
-export const SignIn: Story = { args: { id: 'x', title: '' }, render: () => <SignInSection app={fx.echo} gating onSave={wait} /> }
-export const SignInUnavailable: Story = { args: { id: 'x', title: '' }, render: () => <SignInSection app={fx.hello} gating={false} onSave={wait} /> }
+export const SignIn: Story = { args: { id: 'x', title: '' }, render: () => <SignInSection app={fx.echo} gating isAdmin onSave={wait} /> }
+export const SignInUnavailable: Story = { args: { id: 'x', title: '' }, render: () => <SignInSection app={fx.hello} gating={false} isAdmin={true} onSave={wait} /> }
 export const Size: Story = { args: { id: 'x', title: '' }, render: () => <SizeSection app={fx.echo} onSave={wait} /> }
 export const Variables: Story = { args: { id: 'x', title: '' }, render: () => <VariablesSection vars={fx.envVars} onSave={wait} onRemove={wait} /> }
 export const VariablesEmpty: Story = { args: { id: 'x', title: '' }, render: () => <VariablesSection vars={[]} onSave={wait} onRemove={wait} /> }
@@ -61,7 +61,7 @@ export const WholePage: Story = {
       <div className="settings__sections">
         <GeneralSection app={fx.echo} onSave={wait} />
         <BuildSection app={fx.echo} onSave={wait} />
-        <SignInSection app={fx.echo} gating onSave={wait} />
+        <SignInSection app={fx.echo} gating isAdmin onSave={wait} />
         <SizeSection app={fx.echo} onSave={wait} />
         <VariablesSection vars={fx.envVars} onSave={wait} onRemove={wait} />
         <AddOnsSection app={fx.echo} onProvisionDatabase={wait} onCache={wait} onStorage={wait} />

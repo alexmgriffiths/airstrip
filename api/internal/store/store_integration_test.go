@@ -175,3 +175,85 @@ func TestIntegrationAppsAndJobs(t *testing.T) {
 		t.Fatalf("jobs after cascade: %d", len(all))
 	}
 }
+
+// The scan's findings round-trip through the deployment row, and the
+// admins' allow list upserts and removes by id.
+func TestIntegrationScanFindingsAndAllowlist(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	u, err := s.UpsertUser(ctx, "alex@fufild.com", "Alex", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := domain.App{
+		Name: "scanned", OwnerID: u.ID, RepoID: 3, RepoFullName: "fufild/scanned", InstallationID: 7, DefaultBranch: "main",
+		Framework: "next", Builder: domain.BuilderBuildpacks, Port: 8080, HealthPath: "/", CPU: 256, MemoryMB: 512, Replicas: 1,
+		Status: domain.AppStatusNew, Kind: domain.AppKindWeb,
+	}
+	if err := s.CreateApp(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	d := domain.Deployment{AppID: app.ID, CommitSHA: "abc", Trigger: domain.TriggerPush, TriggeredBy: "github", BuildStatus: domain.PhasePending, RolloutStatus: domain.PhasePending}
+	if err := s.CreateDeployment(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetDeployment(ctx, app.ID, d.Number); len(got.ScanFindings) != 0 {
+		t.Fatalf("new deployment carries findings: %+v", got.ScanFindings)
+	}
+	f := false
+	d.BuildStatus, d.ScanPassed = domain.PhaseFailed, &f
+	d.ScanFindings = []domain.ScanFinding{
+		{Kind: "vuln", ID: "CVE-2023-44270", Package: "postcss", Path: "workspace/node_modules/postcss/package.json", Type: "node-pkg", Class: "lang-pkgs", Installed: "8.4.30", Fixed: "8.4.31", Severity: "HIGH", Title: "PostCSS", URL: "https://avd.aquasec.com/nvd/cve-2023-44270"},
+		{Kind: "secret", ID: "aws-access-key-id", Path: "workspace/.env", Type: "secret", Class: "secret", Severity: "CRITICAL", Title: "AWS Access Key ID", Line: 3},
+	}
+	if err := s.UpdateDeployment(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetDeployment(ctx, app.ID, d.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.ScanFindings) != 2 || got.ScanFindings[0].ID != "CVE-2023-44270" || got.ScanFindings[1].Line != 3 || got.ScanPassed == nil || *got.ScanPassed {
+		t.Fatalf("findings did not round-trip: %+v", got)
+	}
+	// Clearing them writes NULL, not "[]".
+	d.ScanFindings = nil
+	if err := s.UpdateDeployment(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetDeployment(ctx, app.ID, d.Number); len(got.ScanFindings) != 0 {
+		t.Fatalf("findings should clear: %+v", got.ScanFindings)
+	}
+
+	if err := s.AddScanAllow(ctx, "CVE-2023-44270", "first note", u.Email); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddScanAllow(ctx, "CVE-2023-44270", "second note", "other@fufild.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddScanAllow(ctx, "GHSA-hrxh-6v49-42gf", "", u.Email); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := s.ListScanAllowlist(ctx)
+	if err != nil || len(rules) != 2 {
+		t.Fatalf("list: %v %+v", err, rules)
+	}
+	for _, r := range rules {
+		if r.ID == "CVE-2023-44270" && (r.Note != "second note" || r.AddedBy != "other@fufild.com") {
+			t.Fatalf("upsert should keep the newest note: %+v", r)
+		}
+	}
+	if err := s.RemoveScanAllow(ctx, "CVE-2023-44270"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveScanAllow(ctx, "CVE-2023-44270"); err != ErrNotFound {
+		t.Fatalf("second remove: %v", err)
+	}
+	if err := s.Audit(ctx, domain.AuditEvent{ActorEmail: u.Email, Action: "allowlist.request", Detail: map[string]any{"repo": "fufild/portal"}}); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := s.ListAuditByAction(ctx, "allowlist.request", 10)
+	if err != nil || len(evs) != 1 || evs[0].Detail["repo"] != "fufild/portal" {
+		t.Fatalf("audit by action: %v %+v", err, evs)
+	}
+}

@@ -21,13 +21,31 @@ import (
 // --- fakes -------------------------------------------------------------------
 
 type fakeStore struct {
-	mu    sync.Mutex
-	apps  map[string]domain.App
-	deps  map[string]domain.Deployment
-	env   map[string][]domain.EnvVar
-	audit []domain.AuditEvent
-	allow []domain.AllowRule
-	jobs  []domain.CronJob
+	mu        sync.Mutex
+	apps      map[string]domain.App
+	deps      map[string]domain.Deployment
+	env       map[string][]domain.EnvVar
+	audit     []domain.AuditEvent
+	allow     []domain.AllowRule
+	scanAllow []domain.ScanAllow
+	jobs      []domain.CronJob
+}
+
+func (f *fakeStore) ListScanAllowlist(context.Context) ([]domain.ScanAllow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]domain.ScanAllow(nil), f.scanAllow...), nil
+}
+func (f *fakeStore) ListAuditByAction(_ context.Context, action string, _ int) ([]domain.AuditEvent, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.AuditEvent
+	for i := len(f.audit) - 1; i >= 0; i-- {
+		if f.audit[i].Action == action {
+			out = append(out, f.audit[i])
+		}
+	}
+	return out, nil
 }
 
 func newFakeStore() *fakeStore {
@@ -256,6 +274,9 @@ func (f *fakeStore) DeleteEnvVar(_ context.Context, appID, key string) error {
 func (f *fakeStore) Audit(_ context.Context, ev domain.AuditEvent) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if ev.At.IsZero() {
+		ev.At = time.Now() // the database stamps it
+	}
 	f.audit = append(f.audit, ev)
 	return nil
 }
@@ -421,16 +442,26 @@ func (i *fakeImages) Digest(_ context.Context, name, tag string) (string, error)
 	return "123.dkr.ecr.us-east-1.amazonaws.com/" + name + "@" + i.digest, nil
 }
 
-type fakeLogs struct{}
+type fakeLogs struct {
+	// grep is what Grep answers with, for the scan read-back.
+	grep []string
+}
 
-func (fakeLogs) Filter(context.Context, string, string, time.Time, int) ([]awsx.LogLine, error) {
+func (*fakeLogs) Filter(context.Context, string, string, time.Time, int) ([]awsx.LogLine, error) {
 	return nil, nil
 }
-func (fakeLogs) Latest(context.Context, string, string, int) ([]awsx.LogLine, error) {
+func (*fakeLogs) Latest(context.Context, string, string, int) ([]awsx.LogLine, error) {
 	return nil, nil
 }
-func (fakeLogs) Stream(context.Context, string, string, int) ([]awsx.LogLine, error) {
+func (*fakeLogs) Stream(context.Context, string, string, int) ([]awsx.LogLine, error) {
 	return nil, nil
+}
+func (l *fakeLogs) Grep(_ context.Context, _, _, _ string, _ int) ([]awsx.LogLine, error) {
+	var out []awsx.LogLine
+	for _, m := range l.grep {
+		out = append(out, awsx.LogLine{Time: time.Now(), Message: m})
+	}
+	return out, nil
 }
 
 type fakeSecrets struct{}
@@ -459,14 +490,33 @@ func copyMap(m map[string]string) map[string]string {
 // --- harness -----------------------------------------------------------------
 
 type harness struct {
-	svc    *Service
-	store  *fakeStore
-	gh     *fakeGitHub
-	ssm    *fakeSSM
-	build  *fakeBuild
-	stacks *fakeStacks
-	images *fakeImages
-	db     *fakeDB
+	svc     *Service
+	store   *fakeStore
+	gh      *fakeGitHub
+	ssm     *fakeSSM
+	build   *fakeBuild
+	stacks  *fakeStacks
+	images  *fakeImages
+	logs    *fakeLogs
+	db      *fakeDB
+	clients *awsx.Clients
+}
+
+type fakeAuth struct{ uris []string }
+
+func (a *fakeAuth) EnsureClient(_ context.Context, _, _, _ string, uris []string) error {
+	a.uris = uris
+	return nil
+}
+func (a *fakeAuth) SetRedirectURIs(_ context.Context, _ string, uris []string) error {
+	a.uris = uris
+	return nil
+}
+
+// enableGating makes sign-in available, as it is on the live platform.
+func (h *harness) enableGating() {
+	h.clients.Auth = &fakeAuth{}
+	h.svc.authReady.Store(true)
 }
 
 func newHarness(t *testing.T) *harness {
@@ -478,6 +528,7 @@ func newHarness(t *testing.T) *harness {
 		build:  &fakeBuild{result: awsx.BuildResult{Status: awsx.BuildInProgress}},
 		stacks: &fakeStacks{changed: true, status: awsx.StackStatus{State: awsx.StackInProgress, Raw: "CREATE_IN_PROGRESS"}},
 		images: &fakeImages{},
+		logs:   &fakeLogs{},
 		db:     &fakeDB{},
 	}
 	cfg := config.Config{
@@ -488,9 +539,31 @@ func newHarness(t *testing.T) *harness {
 		AppStackRoleArn: "arn:role", SSMAppsRoot: "/runway/sandbox/apps", SSMBuildTokens: "/runway/sandbox/build/tokens",
 		GitHubOrg: "fufild",
 	}
-	clients := &awsx.Clients{SSM: h.ssm, Build: h.build, Stacks: h.stacks, Images: h.images, Logs: fakeLogs{}, Secrets: fakeSecrets{}}
+	clients := &awsx.Clients{SSM: h.ssm, Build: h.build, Stacks: h.stacks, Images: h.images, Logs: h.logs, Secrets: fakeSecrets{}}
+	h.clients = clients
 	h.svc = New(cfg, h.store, h.gh, clients, h.db, slog.New(slog.NewTextHandler(testWriter{t}, nil)))
 	return h
+}
+
+var adminActor = domain.User{ID: "u9", Email: "alex@fufild.com", Role: domain.RoleAdmin}
+
+func (h *harness) auditActions() []string {
+	h.store.mu.Lock()
+	defer h.store.mu.Unlock()
+	var out []string
+	for _, ev := range h.store.audit {
+		out = append(out, ev.Action)
+	}
+	return out
+}
+
+func hasAction(actions []string, want string) bool {
+	for _, a := range actions {
+		if a == want {
+			return true
+		}
+	}
+	return false
 }
 
 type testWriter struct{ t *testing.T }
@@ -641,13 +714,18 @@ func TestScanFailureMarksDeploymentFailed(t *testing.T) {
 	app := h.createApp(t, false)
 	ctx := context.Background()
 	h.svc.tick(ctx)
-	h.build.result = awsx.BuildResult{Status: awsx.BuildFailed, FailedPhase: "POST_BUILD"}
+	h.build.result = awsx.BuildResult{Status: awsx.BuildFailed, FailedPhase: "POST_BUILD", LogGroup: "g", LogStream: "s"}
+	// No verdict in the log yet: one more look before giving up.
+	h.svc.tick(ctx)
+	if d := h.latest(t, app.ID); d.FinishedAt != nil || d.StackEvent != readingScan {
+		t.Fatalf("should wait one tick for the log: %+v", d)
+	}
 	h.svc.tick(ctx)
 	d := h.latest(t, app.ID)
 	if d.Status() != domain.StatusFailed || d.ScanPassed == nil || *d.ScanPassed {
 		t.Fatalf("expected failed with scan false: %+v", d)
 	}
-	if !strings.Contains(d.StackEvent, "Security scan") {
+	if !strings.Contains(strings.ToLower(d.StackEvent), "security scan") {
 		t.Fatalf("reason should mention the scan: %q", d.StackEvent)
 	}
 	if d.RolloutStatus != domain.PhaseSkipped {
@@ -953,5 +1031,200 @@ func TestRepoConfigBadSizeKeepsTheRest(t *testing.T) {
 	got, _ := h.store.GetAppByID(ctx, app.ID)
 	if got.CPU != app.CPU || !got.HasCache || len(got.ConfigManaged) != 1 || got.ConfigManaged[0] != "redis" {
 		t.Fatalf("cpu=%d redis=%v managed=%v", got.CPU, got.HasCache, got.ConfigManaged)
+	}
+}
+
+const scanLogSample = `RUNWAY_FINDING {"kind":"vuln","id":"CVE-2023-44270","package":"postcss","path":"workspace/node_modules/postcss/package.json","type":"node-pkg","class":"lang-pkgs","installed":"8.4.31","fixed":"8.4.31","severity":"HIGH","title":"PostCSS","url":"https://avd.aquasec.com/nvd/cve-2023-44270","line":0,"allowed":false}
+RUNWAY_FINDING {"kind":"vuln","id":"CVE-2026-1111","package":"libssl3t64","path":"ubuntu 24.04","type":"ubuntu","class":"os-pkgs","installed":"1","fixed":"2","severity":"HIGH","title":"openssl","url":"","line":0,"allowed":true}
+RUNWAY_SCAN {"total":2,"blocked":1,"allowed":1}`
+
+func TestScanFindingsReadBackAndExplained(t *testing.T) {
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.svc.tick(ctx)
+	h.logs.grep = strings.Split(scanLogSample, "\n")
+	h.build.result = awsx.BuildResult{Status: awsx.BuildFailed, FailedPhase: "POST_BUILD", LogGroup: "g", LogStream: "s"}
+	h.svc.tick(ctx)
+	d := h.latest(t, app.ID)
+	if d.Status() != domain.StatusFailed || d.ScanPassed == nil || *d.ScanPassed {
+		t.Fatalf("expected failed with scan false: %+v", d)
+	}
+	if len(d.ScanFindings) != 2 || d.ScanFindings[0].ID != "CVE-2023-44270" || !d.ScanFindings[1].Allowed {
+		t.Fatalf("findings: %+v", d.ScanFindings)
+	}
+	if !strings.Contains(d.StackEvent, "blocked this build: 1 known vulnerability in the app's dependencies") || !strings.Contains(d.StackEvent, "1 other finding allowed") {
+		t.Fatalf("reason: %q", d.StackEvent)
+	}
+}
+
+func TestScanAllowlistReachesTheBuildAndAllowedFindingsAreKept(t *testing.T) {
+	h := newHarness(t)
+	h.store.scanAllow = []domain.ScanAllow{{ID: "CVE-2026-1111"}, {ID: "GHSA-hrxh-6v49-42gf"}}
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.svc.tick(ctx)
+	if got := h.build.started[0]["TRIVY_ALLOW"]; got != "CVE-2026-1111 GHSA-hrxh-6v49-42gf" {
+		t.Fatalf("TRIVY_ALLOW: %q", got)
+	}
+	// A passing scan that only had allowed findings keeps them on the record.
+	h.logs.grep = []string{
+		`RUNWAY_FINDING {"kind":"vuln","id":"CVE-2026-1111","package":"libssl3t64","path":"ubuntu","type":"ubuntu","class":"os-pkgs","installed":"1","fixed":"2","severity":"HIGH","title":"openssl","url":"","line":0,"allowed":true}`,
+		`RUNWAY_SCAN {"total":1,"blocked":0,"allowed":1}`,
+	}
+	h.build.result = awsx.BuildResult{Status: awsx.BuildSucceeded, LogGroup: "g", LogStream: "s"}
+	h.images.digest = "sha256:ok"
+	h.svc.tick(ctx)
+	d := h.latest(t, app.ID)
+	if d.BuildStatus != domain.PhaseSucceeded || d.ScanPassed == nil || !*d.ScanPassed {
+		t.Fatalf("build should pass: %+v", d)
+	}
+	if len(d.ScanFindings) != 1 || !d.ScanFindings[0].Allowed {
+		t.Fatalf("allowed finding should be kept: %+v", d.ScanFindings)
+	}
+}
+
+func TestSignInDefaultsOnAndPublicIsAdminOnly(t *testing.T) {
+	h := newHarness(t)
+	h.enableGating()
+	ctx := context.Background()
+	app, err := h.svc.CreateApp(ctx, actor, CreateAppInput{Name: "gated", RepoID: 7, Builder: domain.BuilderStatic, OutputDir: "dist"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !app.RequireAuth {
+		t.Fatal("a web app must require sign-in by default")
+	}
+	off := false
+	if _, err := h.svc.CreateApp(ctx, actor, CreateAppInput{Name: "open", RepoID: 7, Builder: domain.BuilderStatic, OutputDir: "dist", RequireAuth: &off}); !errors.Is(err, ErrPublicNeedsAdmin) {
+		t.Fatalf("member asking for a public app: %v", err)
+	}
+	pub, err := h.svc.CreateApp(ctx, adminActor, CreateAppInput{Name: "open", RepoID: 7, Builder: domain.BuilderStatic, OutputDir: "dist", RequireAuth: &off})
+	if err != nil || pub.RequireAuth {
+		t.Fatalf("admin public app: %v %+v", err, pub)
+	}
+	if !hasAction(h.auditActions(), "app.public") {
+		t.Fatal("making an app public must be audited")
+	}
+	// Settings: a member can turn sign-in on, never off.
+	if _, err := h.svc.UpdateApp(ctx, actor, app, UpdateAppInput{RequireAuth: &off}); !errors.Is(err, ErrPublicNeedsAdmin) {
+		t.Fatalf("member turning sign-in off: %v", err)
+	}
+	on := true
+	if _, err := h.svc.UpdateApp(ctx, actor, pub, UpdateAppInput{RequireAuth: &on}); err != nil {
+		t.Fatalf("member turning sign-in on: %v", err)
+	}
+	if got, err := h.svc.UpdateApp(ctx, adminActor, app, UpdateAppInput{RequireAuth: &off}); err != nil || got.RequireAuth {
+		t.Fatalf("admin turning sign-in off: %v %+v", err, got)
+	}
+	// A job app never has sign-in, whatever the default (the fake store has
+	// no cron tables, so the create stops after the app row is written).
+	job, _ := h.svc.CreateApp(ctx, actor, CreateAppInput{Name: "nightly", RepoID: 7, Builder: domain.BuilderBuildpacks, Kind: domain.AppKindJob, Schedule: "every 15 minutes"})
+	if job.RequireAuth {
+		t.Fatalf("job app must not require sign-in: %+v", job)
+	}
+}
+
+func TestSignInDefaultOffWithoutGating(t *testing.T) {
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	if app.RequireAuth {
+		t.Fatal("no gating, no sign-in")
+	}
+}
+
+func TestRepoConfigCannotTurnSignInOff(t *testing.T) {
+	h := newHarness(t)
+	h.enableGating()
+	ctx := context.Background()
+	app, err := h.svc.CreateApp(ctx, actor, CreateAppInput{Name: "demo", RepoID: 7, Builder: domain.BuilderStatic, OutputDir: "dist"})
+	if err != nil || !app.RequireAuth {
+		t.Fatalf("create: %v %+v", err, app)
+	}
+	h.gh.fsys = fstest.MapFS{"runway.json": {Data: []byte(`{"deploy": {"requireSignIn": false}}`)}}
+	h.svc.tick(ctx)
+	got, _ := h.store.GetAppByID(ctx, app.ID)
+	if !got.RequireAuth {
+		t.Fatal("runway.json must not make an app public")
+	}
+	if len(got.ConfigManaged) != 0 {
+		t.Fatalf("an ignored key is not owned: %v", got.ConfigManaged)
+	}
+	var warned bool
+	for _, ev := range h.store.audit {
+		if ev.Action == "config.apply" && strings.Contains(ev.Detail["warnings"].(string), "admin action") {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatal("the ignored key must be explained in the audit row")
+	}
+}
+
+func TestAllowlistRemovalBlocksTheNextDeploy(t *testing.T) {
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.store.mu.Lock()
+	h.store.allow = nil
+	h.store.mu.Unlock()
+	h.svc.tick(ctx)
+	d := h.latest(t, app.ID)
+	if d.Status() != domain.StatusFailed || !strings.Contains(d.StackEvent, "no longer on the allowlist") {
+		t.Fatalf("deploy should be blocked: %+v", d)
+	}
+	if len(h.build.started) != 0 {
+		t.Fatal("no build may start for a repository that is not allowed")
+	}
+	if !hasAction(h.auditActions(), "deploy.blocked") {
+		t.Fatal("blocked deploy must be audited")
+	}
+}
+
+func TestRequestRepoRecordsAndListsUntilAllowed(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	if err := h.svc.RequestRepo(ctx, actor, 7, "please"); !errors.Is(err, ErrRepoAlreadyAllowed) {
+		t.Fatalf("allowed repo: %v", err)
+	}
+	h.store.mu.Lock()
+	h.store.allow = nil
+	h.store.mu.Unlock()
+	if err := h.svc.RequestRepo(ctx, actor, 7, "for the marketing site"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.RequestRepo(ctx, adminActor, 7, ""); err != nil {
+		t.Fatal(err)
+	}
+	reqs, err := h.svc.AllowRequests(ctx)
+	if err != nil || len(reqs) != 1 || reqs[0].Repo != "fufild/demo" || reqs[0].Count != 2 || reqs[0].By != adminActor.Email {
+		t.Fatalf("requests: %v %+v", err, reqs)
+	}
+	h.store.mu.Lock()
+	h.store.allow = []domain.AllowRule{{Pattern: "fufild/demo"}}
+	h.store.mu.Unlock()
+	if reqs, _ := h.svc.AllowRequests(ctx); len(reqs) != 0 {
+		t.Fatalf("an allowed repo drops off the list: %+v", reqs)
+	}
+}
+
+// A commit that was already built and pushed is not built again: app image
+// tags are immutable, so the push would fail. The rollout reuses the image.
+func TestDeployReusesImageAlreadyBuiltForCommit(t *testing.T) {
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.images.digest = "sha256:already"
+	h.svc.tick(ctx)
+	d := h.latest(t, app.ID)
+	if d.BuildStatus != domain.PhaseSkipped || d.ImageURI == "" || d.ScanPassed == nil || !*d.ScanPassed {
+		t.Fatalf("should reuse the image: %+v", d)
+	}
+	if len(h.build.started) != 0 {
+		t.Fatal("no build may start when the image exists")
+	}
+	h.svc.tick(ctx)
+	if d := h.latest(t, app.ID); d.RolloutStatus != domain.PhaseRunning || len(h.stacks.deployed) != 1 {
+		t.Fatalf("rollout should start from the reused image: %+v", d)
 	}
 }

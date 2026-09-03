@@ -103,6 +103,7 @@ func (s *Server) routes() {
 	m.Handle("GET /api/v1/me", user(http.HandlerFunc(s.handleMe)))
 	m.Handle("GET /api/v1/repos", user(http.HandlerFunc(s.handleRepos)))
 	m.Handle("GET /api/v1/repos/{repoId}/plan", user(http.HandlerFunc(s.handlePlan)))
+	m.Handle("POST /api/v1/repos/{repoId}/request", user(http.HandlerFunc(s.handleRepoRequest)))
 
 	m.Handle("GET /api/v1/apps", user(http.HandlerFunc(s.handleListApps)))
 	m.Handle("POST /api/v1/apps", user(http.HandlerFunc(s.handleCreateApp)))
@@ -153,6 +154,10 @@ func (s *Server) routes() {
 	m.Handle("PATCH /api/v1/admin/users/{id}", admin(s.handleAdminSetRole))
 	m.Handle("GET /api/v1/admin/audit", admin(s.handleAdminAudit))
 	m.Handle("GET /api/v1/admin/allowlist", admin(s.handleAdminAllowlist))
+	m.Handle("GET /api/v1/admin/allowlist/requests", admin(s.handleAdminAllowRequests))
+	m.Handle("GET /api/v1/admin/scan-allowlist", admin(s.handleAdminScanAllowlist))
+	m.Handle("POST /api/v1/admin/scan-allowlist", admin(s.handleAdminAddScanAllow))
+	m.Handle("DELETE /api/v1/admin/scan-allowlist/{id}", admin(s.handleAdminRemoveScanAllow))
 	m.Handle("POST /api/v1/admin/allowlist", admin(s.handleAdminAddAllow))
 	m.Handle("DELETE /api/v1/admin/allowlist/{pattern}", admin(s.handleAdminRemoveAllow))
 	m.Handle("GET /api/v1/admin/notifications", admin(s.handleAdminNotifications))
@@ -286,8 +291,10 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, deploy.ErrAuthUnavailable):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
-	case errors.Is(err, deploy.ErrRepoNotAllowed):
+	case errors.Is(err, deploy.ErrRepoNotAllowed), errors.Is(err, deploy.ErrPublicNeedsAdmin):
 		writeError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, deploy.ErrRepoAlreadyAllowed):
+		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, deploy.ErrNotAttached):
 		writeError(w, http.StatusConflict, err.Error())
 	default:

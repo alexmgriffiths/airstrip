@@ -463,6 +463,10 @@ type Logs interface {
 	Latest(ctx context.Context, group, streamPrefix string, limit int) ([]LogLine, error)
 	// Stream returns lines from one exact stream, oldest first.
 	Stream(ctx context.Context, group, stream string, limit int) ([]LogLine, error)
+	// Grep returns the lines of one stream that match a CloudWatch filter
+	// pattern, oldest first. For picking a few marker lines out of a long
+	// build log without paging through all of it.
+	Grep(ctx context.Context, group, stream, pattern string, limit int) ([]LogLine, error)
 }
 
 type logClient struct{ c *cloudwatchlogs.Client }
@@ -589,6 +593,36 @@ func (l *logClient) tail(ctx context.Context, group, stream string, limit int) (
 	}
 	if len(lines) > limit {
 		lines = lines[len(lines)-limit:]
+	}
+	return lines, nil
+}
+
+func (l *logClient) Grep(ctx context.Context, group, stream, pattern string, limit int) ([]LogLine, error) {
+	in := &cloudwatchlogs.FilterLogEventsInput{
+		LogGroupName:   aws.String(group),
+		LogStreamNames: []string{stream},
+		FilterPattern:  aws.String(pattern),
+		Limit:          aws.Int32(int32(limit)),
+	}
+	var lines []LogLine
+	for page := 0; page < maxLogPages; page++ {
+		out, err := l.c.FilterLogEvents(ctx, in)
+		if err != nil {
+			if isMissingLogGroup(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		for _, e := range out.Events {
+			lines = append(lines, LogLine{Time: time.UnixMilli(aws.ToInt64(e.Timestamp)), Message: aws.ToString(e.Message)})
+		}
+		if out.NextToken == nil || len(lines) >= limit {
+			break
+		}
+		in.NextToken = out.NextToken
+	}
+	if len(lines) > limit {
+		lines = lines[:limit]
 	}
 	return lines, nil
 }

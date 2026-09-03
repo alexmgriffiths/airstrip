@@ -19,6 +19,7 @@ import (
 	"runway/api/internal/detect"
 	"runway/api/internal/domain"
 	"runway/api/internal/ghapp"
+	"runway/api/internal/notify"
 	"runway/api/internal/provision"
 	"runway/api/internal/runwayconfig"
 	"runway/api/internal/stacktemplate"
@@ -34,6 +35,10 @@ var (
 	ErrNoImage         = errors.New("that deployment never produced an image")
 	ErrRepoNotAllowed  = errors.New("this repository is not on the allowlist; an admin can add it under Admin → Deployable repositories")
 	ErrAuthUnavailable = errors.New("sign-in gating is not configured on this platform yet")
+	// ErrPublicNeedsAdmin: every web app requires sign-in unless an admin
+	// decides otherwise.
+	ErrPublicNeedsAdmin   = errors.New("making an app reachable without signing in is an admin action; ask an admin to make it public under Settings → Sign-in")
+	ErrRepoAlreadyAllowed = errors.New("this repository is already deployable")
 )
 
 // Provisioner is what deploy needs from the database provisioner.
@@ -232,6 +237,88 @@ func (s *Service) repoAllowed(ctx context.Context, fullName string) error {
 	return nil
 }
 
+// AllowRequest is a member's ask for a repository to be made deployable,
+// read back from the audit log, one per repository, newest first.
+type AllowRequest struct {
+	Repo  string
+	By    string
+	Note  string
+	At    time.Time
+	Count int
+}
+
+const allowRequestWindow = 30 * 24 * time.Hour
+
+// RequestRepo records that actor wants a repository allowed and tells the
+// admins on Slack when a webhook exists. It is the only thing a member can
+// do about a repository that is not on the list.
+func (s *Service) RequestRepo(ctx context.Context, actor domain.User, repoID int64, note string) error {
+	if !s.gh.Configured() {
+		return ErrGitHubMissing
+	}
+	inst, err := s.gh.OrgInstallation(ctx)
+	if err != nil {
+		return err
+	}
+	repo, err := s.gh.GetRepo(ctx, inst, repoID)
+	if err != nil {
+		return fmt.Errorf("repository not accessible: %w", err)
+	}
+	if err := s.repoAllowed(ctx, repo.FullName); err == nil {
+		return ErrRepoAlreadyAllowed
+	} else if !errors.Is(err, ErrRepoNotAllowed) {
+		return err
+	}
+	note = strings.TrimSpace(note)
+	if len(note) > 500 {
+		note = note[:500]
+	}
+	s.audit(ctx, actor, "allowlist.request", nil, map[string]any{"repo": repo.FullName, "note": note})
+	if url := s.slackWebhook(ctx); url != "" {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := notify.Send(ctx, url, notify.AllowRequest(actor.Email, repo.FullName, note, s.cfg.PublicURL+"/admin")); err != nil {
+				s.log.Warn("slack allowlist request failed", "repo", repo.FullName, "err", err)
+			}
+		}()
+	}
+	return nil
+}
+
+// AllowRequests lists repositories people asked for in the last 30 days that
+// no rule matches yet. Adding a rule that covers one makes it disappear.
+func (s *Service) AllowRequests(ctx context.Context) ([]AllowRequest, error) {
+	events, err := s.store.ListAuditByAction(ctx, "allowlist.request", 200)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := s.store.ListAllowlist(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cutoff := time.Now().Add(-allowRequestWindow)
+	byRepo := map[string]*AllowRequest{}
+	out := []AllowRequest{}
+	for _, ev := range events {
+		if ev.At.Before(cutoff) {
+			continue
+		}
+		repo, _ := ev.Detail["repo"].(string)
+		if repo == "" || domain.RepoAllowed(repo, rules) {
+			continue
+		}
+		if r, ok := byRepo[repo]; ok {
+			r.Count++
+			continue
+		}
+		note, _ := ev.Detail["note"].(string)
+		out = append(out, AllowRequest{Repo: repo, By: ev.ActorEmail, Note: note, At: ev.At, Count: 1})
+		byRepo[repo] = &out[len(out)-1]
+	}
+	return out, nil
+}
+
 // Plan runs detection against a repo's default branch head.
 // Plan inspects the repository's default branch: framework detection, then
 // the repo's own runway.json (if any) laid over it. The config is returned
@@ -310,7 +397,9 @@ type CreateAppInput struct {
 	MemoryMB     int
 	Replicas     int
 	WantDatabase bool
-	RequireAuth  bool
+	// RequireAuth nil means the default: on, whenever sign-in gating is
+	// available. An explicit false (a public app) is an admin action.
+	RequireAuth *bool
 
 	// Kind job: the start command runs on Schedule and exits; no address.
 	Kind           domain.AppKind
@@ -360,7 +449,24 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 		if err := applyJobInput(&runJob, JobInput{Schedule: in.Schedule, TimeoutMinutes: in.TimeoutMinutes}); err != nil {
 			return domain.App{}, err
 		}
-		in.Replicas, in.RequireAuth = 0, false
+		in.Replicas = 0
+	}
+	// Sign-in is on by default. Off is a deliberate, admin-only choice; a
+	// member asking for a public app is told who can do that.
+	requireAuth := false
+	madePublic := false
+	if kind == domain.AppKindWeb {
+		switch {
+		case in.RequireAuth == nil:
+			requireAuth = s.AuthGatingAvailable()
+		case *in.RequireAuth:
+			requireAuth = true
+		case s.AuthGatingAvailable():
+			if !actor.IsAdmin() {
+				return domain.App{}, ErrPublicNeedsAdmin
+			}
+			madePublic = true
+		}
 	}
 
 	app := domain.App{
@@ -381,7 +487,7 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 		CPU:            in.CPU,
 		MemoryMB:       in.MemoryMB,
 		Replicas:       in.Replicas,
-		RequireAuth:    in.RequireAuth,
+		RequireAuth:    requireAuth,
 		Kind:           kind,
 		Status:         domain.AppStatusNew,
 	}
@@ -407,6 +513,9 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 		app.Job = &domain.JobSchedule{Schedule: runJob.Schedule, ScheduleExpr: runJob.ScheduleExpr, ScheduleText: runJob.ScheduleText, TimeoutMinutes: runJob.TimeoutMinutes, Enabled: true}
 	}
 	s.audit(ctx, actor, "app.create", &app, map[string]any{"repo": app.RepoFullName, "builder": app.Builder, "requireAuth": app.RequireAuth, "kind": app.Kind})
+	if madePublic {
+		s.audit(ctx, actor, "app.public", &app, map[string]any{"at": "create"})
+	}
 	// Push this app's callback to the shared Dex client now, whether or not the
 	// gate is on yet, so enabling it later is instant. A failure blocks the
 	// create only when the user actually asked for sign-in; otherwise it is a
@@ -568,6 +677,9 @@ func (s *Service) UpdateApp(ctx context.Context, actor domain.User, app domain.A
 		app.Replicas = *in.Replicas
 	}
 	authChanged := in.RequireAuth != nil && *in.RequireAuth != app.RequireAuth
+	if authChanged && !*in.RequireAuth && !actor.IsAdmin() {
+		return domain.App{}, ErrPublicNeedsAdmin
+	}
 	if in.RequireAuth != nil {
 		app.RequireAuth = *in.RequireAuth
 	}
@@ -593,6 +705,9 @@ func (s *Service) UpdateApp(ctx context.Context, actor domain.User, app domain.A
 		return domain.App{}, err
 	}
 	s.audit(ctx, actor, "app.update", &app, map[string]any{"builder": app.Builder, "cpu": app.CPU, "memoryMb": app.MemoryMB, "replicas": app.Replicas, "port": app.Port, "requireAuth": app.RequireAuth})
+	if authChanged && !app.RequireAuth {
+		s.audit(ctx, actor, "app.public", &app, map[string]any{"at": "settings"})
+	}
 	if authChanged {
 		if err := s.redeployIfLive(ctx, app, actor.Email); err != nil {
 			s.log.Warn("redeploy after auth change", "app", app.Name, "err", err)

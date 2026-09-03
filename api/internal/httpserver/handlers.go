@@ -13,6 +13,7 @@ import (
 	"runway/api/internal/awsx"
 	"runway/api/internal/deploy"
 	"runway/api/internal/domain"
+	"runway/api/internal/scan"
 	"runway/api/internal/stacktemplate"
 	"runway/api/internal/store"
 )
@@ -37,29 +38,57 @@ func toUser(u domain.User, full bool) userJSON {
 }
 
 type deploymentJSON struct {
-	ID            string     `json:"id"`
-	AppID         string     `json:"appId"`
-	Number        int        `json:"number"`
-	CommitSHA     string     `json:"commitSha"`
-	CommitMessage string     `json:"commitMessage"`
-	Trigger       string     `json:"trigger"`
-	TriggeredBy   string     `json:"triggeredBy"`
-	Status        string     `json:"status"`
-	BuildStatus   string     `json:"buildStatus"`
-	RolloutStatus string     `json:"rolloutStatus"`
-	ImageURI      string     `json:"imageUri"`
-	ScanPassed    *bool      `json:"scanPassed"`
-	StackEvent    string     `json:"stackEvent"`
-	StartedAt     time.Time  `json:"startedAt"`
-	FinishedAt    *time.Time `json:"finishedAt"`
+	ID            string `json:"id"`
+	AppID         string `json:"appId"`
+	Number        int    `json:"number"`
+	CommitSHA     string `json:"commitSha"`
+	CommitMessage string `json:"commitMessage"`
+	Trigger       string `json:"trigger"`
+	TriggeredBy   string `json:"triggeredBy"`
+	Status        string `json:"status"`
+	BuildStatus   string `json:"buildStatus"`
+	RolloutStatus string `json:"rolloutStatus"`
+	ImageURI      string `json:"imageUri"`
+	ScanPassed    *bool  `json:"scanPassed"`
+	// ScanFindings is what the security scan reported, each with plain-words
+	// advice; ScanSummary is the one-line explanation. Empty for a clean scan.
+	ScanFindings []scanFindingJSON `json:"scanFindings"`
+	ScanSummary  string            `json:"scanSummary"`
+	StackEvent   string            `json:"stackEvent"`
+	StartedAt    time.Time         `json:"startedAt"`
+	FinishedAt   *time.Time        `json:"finishedAt"`
+}
+
+type scanFindingJSON struct {
+	Kind      string `json:"kind"`
+	ID        string `json:"id"`
+	Package   string `json:"package"`
+	Path      string `json:"path"`
+	Installed string `json:"installed"`
+	Fixed     string `json:"fixed"`
+	Severity  string `json:"severity"`
+	Title     string `json:"title"`
+	URL       string `json:"url"`
+	Line      int    `json:"line"`
+	Allowed   bool   `json:"allowed"`
+	Advice    string `json:"advice"`
 }
 
 func toDeployment(d domain.Deployment) deploymentJSON {
+	findings := make([]scanFindingJSON, 0, len(d.ScanFindings))
+	for _, f := range d.ScanFindings {
+		findings = append(findings, scanFindingJSON{
+			Kind: f.Kind, ID: f.ID, Package: f.Package, Path: f.Path, Installed: f.Installed, Fixed: f.Fixed,
+			Severity: f.Severity, Title: f.Title, URL: f.URL, Line: f.Line, Allowed: f.Allowed, Advice: scan.Advice(f),
+		})
+	}
+	blocked := d.BuildStatus == domain.PhaseFailed && d.ScanPassed != nil && !*d.ScanPassed
 	return deploymentJSON{
 		ID: d.ID, AppID: d.AppID, Number: d.Number, CommitSHA: d.CommitSHA, CommitMessage: d.CommitMessage,
 		Trigger: string(d.Trigger), TriggeredBy: d.TriggeredBy, Status: string(d.Status()),
 		BuildStatus: string(d.BuildStatus), RolloutStatus: string(d.RolloutStatus), ImageURI: d.ImageURI,
-		ScanPassed: d.ScanPassed, StackEvent: d.StackEvent, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt,
+		ScanPassed: d.ScanPassed, ScanFindings: findings, ScanSummary: scan.Summary(d.ScanFindings, blocked),
+		StackEvent: d.StackEvent, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt,
 	}
 }
 
@@ -299,7 +328,9 @@ type createAppBody struct {
 	MemoryMB     int    `json:"memoryMb"`
 	Replicas     int    `json:"replicas"`
 	WantDatabase bool   `json:"wantDatabase"`
-	RequireAuth  bool   `json:"requireAuth"`
+	// RequireAuth omitted means on (when sign-in gating is available).
+	// Explicitly false asks for a public app, which only an admin can do.
+	RequireAuth *bool `json:"requireAuth"`
 	// Kind "job": the start command runs on Schedule and exits; no address.
 	Kind           string `json:"kind"`
 	Schedule       string `json:"schedule"`
@@ -344,7 +375,8 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 // since almost all of them are: bad name, bad sizing, unreachable repo.
 func (s *Server) failValidation(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, store.ErrConflict), errors.Is(err, deploy.ErrGitHubMissing), errors.Is(err, deploy.ErrAWSUnavailable):
+	case errors.Is(err, store.ErrConflict), errors.Is(err, deploy.ErrGitHubMissing), errors.Is(err, deploy.ErrAWSUnavailable),
+		errors.Is(err, deploy.ErrRepoNotAllowed), errors.Is(err, deploy.ErrAuthUnavailable), errors.Is(err, deploy.ErrPublicNeedsAdmin):
 		s.fail(w, err)
 	default:
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -768,6 +800,119 @@ func (s *Server) handleAdminRemoveAllow(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	_ = s.store.Audit(r.Context(), domain.AuditEvent{ActorID: actor.ID, ActorEmail: actor.Email, Action: "allowlist.remove", Detail: map[string]any{"pattern": pattern}})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRepoRequest: a member asks for a repository to be made deployable.
+func (s *Server) handleRepoRequest(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFrom(r.Context())
+	repoID, err := strconv.ParseInt(r.PathValue("repoId"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad repo id")
+		return
+	}
+	var b struct {
+		Note string `json:"note"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(w, r, &b); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if err := s.deploy.RequestRepo(r.Context(), actor, repoID, b.Note); err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type allowRequestJSON struct {
+	Repo  string    `json:"repo"`
+	By    string    `json:"by"`
+	Note  string    `json:"note"`
+	At    time.Time `json:"at"`
+	Count int       `json:"count"`
+}
+
+func (s *Server) handleAdminAllowRequests(w http.ResponseWriter, r *http.Request) {
+	reqs, err := s.deploy.AllowRequests(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := make([]allowRequestJSON, 0, len(reqs))
+	for _, q := range reqs {
+		out = append(out, allowRequestJSON{Repo: q.Repo, By: q.By, Note: q.Note, At: q.At, Count: q.Count})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// --- admin: scan allow list --------------------------------------------------
+
+type scanAllowJSON struct {
+	ID      string    `json:"id"`
+	Note    string    `json:"note"`
+	AddedBy string    `json:"addedBy"`
+	AddedAt time.Time `json:"addedAt"`
+}
+
+func (s *Server) writeScanAllowlist(w http.ResponseWriter, r *http.Request) {
+	rules, err := s.store.ListScanAllowlist(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := make([]scanAllowJSON, 0, len(rules))
+	for _, ru := range rules {
+		out = append(out, scanAllowJSON{ID: ru.ID, Note: ru.Note, AddedBy: ru.AddedBy, AddedAt: ru.AddedAt})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleAdminScanAllowlist(w http.ResponseWriter, r *http.Request) {
+	s.writeScanAllowlist(w, r)
+}
+
+func (s *Server) handleAdminAddScanAllow(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFrom(r.Context())
+	var b struct {
+		ID   string `json:"id"`
+		Note string `json:"note"`
+		// Where the admin was when they allowed it, for the audit trail.
+		AppName    string `json:"appName"`
+		Deployment int    `json:"deployment"`
+	}
+	if err := decode(w, r, &b); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := domain.ValidScanAllowID(b.ID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	id := domain.NormalizeScanAllowID(b.ID)
+	if err := s.store.AddScanAllow(r.Context(), id, strings.TrimSpace(b.Note), actor.Email); err != nil {
+		s.fail(w, err)
+		return
+	}
+	detail := map[string]any{"id": id, "note": b.Note}
+	if b.AppName != "" {
+		detail["app"] = b.AppName
+		detail["deployment"] = b.Deployment
+	}
+	_ = s.store.Audit(r.Context(), domain.AuditEvent{ActorID: actor.ID, ActorEmail: actor.Email, Action: "scan.allow", AppName: b.AppName, Detail: detail})
+	s.writeScanAllowlist(w, r)
+}
+
+func (s *Server) handleAdminRemoveScanAllow(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFrom(r.Context())
+	id := domain.NormalizeScanAllowID(r.PathValue("id"))
+	if err := s.store.RemoveScanAllow(r.Context(), id); err != nil {
+		s.fail(w, err)
+		return
+	}
+	_ = s.store.Audit(r.Context(), domain.AuditEvent{ActorID: actor.ID, ActorEmail: actor.Email, Action: "scan.unallow", Detail: map[string]any{"id": id}})
 	w.WriteHeader(http.StatusNoContent)
 }
 

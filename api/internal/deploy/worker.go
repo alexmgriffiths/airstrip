@@ -11,6 +11,7 @@ import (
 	"runway/api/internal/detect"
 	"runway/api/internal/domain"
 	"runway/api/internal/notify"
+	"runway/api/internal/scan"
 	"runway/api/internal/stacktemplate"
 	"runway/api/internal/store"
 )
@@ -75,6 +76,16 @@ func (s *Service) step(ctx context.Context, d domain.Deployment) error {
 	if app.Status == domain.AppStatusDeleting {
 		return s.fail(ctx, d, "app is being deleted")
 	}
+	// The allowlist is checked on every deployment, not only at creation:
+	// removing a rule stops the apps behind it, visibly, on their next push.
+	if d.BuildStatus == domain.PhasePending || (d.BuildStatus == domain.PhaseSkipped && d.RolloutStatus == domain.PhasePending) {
+		if err := s.repoAllowed(ctx, app.RepoFullName); errors.Is(err, ErrRepoNotAllowed) {
+			s.audit(ctx, domain.User{}, "deploy.blocked", &app, map[string]any{"number": d.Number, "repo": app.RepoFullName, "reason": "allowlist"})
+			return s.fail(ctx, d, "This repository is no longer on the allowlist, so it cannot deploy. An admin can add it back under Admin → Deployable repositories.")
+		} else if err != nil {
+			return err
+		}
+	}
 
 	switch {
 	case d.BuildStatus == domain.PhasePending:
@@ -123,6 +134,20 @@ func (s *Service) startBuild(ctx context.Context, app domain.App, d domain.Deplo
 	if !s.gh.Configured() {
 		return s.fail(ctx, d, "GitHub App is not configured")
 	}
+	// App image tags are immutable and named after the commit. If this
+	// commit was already built and pushed (a retry after a failed rollout,
+	// "Deploy now" on the current head), a rebuild would only fail at the
+	// push, so reuse the image and go straight to the rollout. An image in
+	// the registry passed the scan when it was built.
+	if digest, err := s.aws.Images.Digest(ctx, s.imageRepo(app), d.CommitSHA); err == nil && digest != "" {
+		t := true
+		d.ScanPassed = &t
+		d.ImageURI = digest
+		d.BuildStatus = domain.PhaseSkipped
+		d.StackEvent = "Reused the image already built for this commit"
+		s.log.Info("build skipped: image exists for commit", "app", app.Name, "deployment", d.Number, "image", digest)
+		return s.store.UpdateDeployment(ctx, d)
+	}
 	token, err := s.gh.FreshInstallationToken(ctx, app.InstallationID)
 	if err != nil {
 		return s.fail(ctx, d, "could not get a GitHub token: "+err.Error())
@@ -144,6 +169,13 @@ func (s *Service) startBuild(ctx context.Context, app domain.App, d domain.Deplo
 	for k, v := range detect.BuildEnv(detect.Builder(app.Builder), app.BuildCommand, app.OutputDir) {
 		env[k] = v
 	}
+	// Vulnerability ids an admin allowed: the gate reports them, and does
+	// not block on them.
+	if rules, err := s.store.ListScanAllowlist(ctx); err != nil {
+		return s.fail(ctx, d, "could not read the scan allow list: "+err.Error())
+	} else if len(rules) > 0 {
+		env["TRIVY_ALLOW"] = scan.AllowEnv(rules)
+	}
 
 	buildID, err := s.aws.Build.Start(ctx, s.cfg.CodeBuildProject, env, s.tokenParam(d))
 	if err != nil {
@@ -157,6 +189,9 @@ func (s *Service) startBuild(ctx context.Context, app domain.App, d domain.Deplo
 	return s.store.UpdateDeployment(ctx, d)
 }
 
+// readingScan is the interim event while the log catches up with the build status.
+const readingScan = "Reading scan results"
+
 func (s *Service) pollBuild(ctx context.Context, app domain.App, d domain.Deployment) error {
 	res, err := s.aws.Build.Get(ctx, d.BuildID)
 	if err != nil {
@@ -168,9 +203,24 @@ func (s *Service) pollBuild(ctx context.Context, app domain.App, d domain.Deploy
 	case awsx.BuildFailed:
 		reason := "Build failed"
 		if res.FailedPhase == "POST_BUILD" {
-			f := false
-			d.ScanPassed = &f
-			reason = "Security scan found HIGH or CRITICAL vulnerabilities, or the image push failed"
+			// The gate wrote its verdict to the log. CloudWatch can lag the
+			// build status by a few seconds, so an empty read gets one retry.
+			findings, verdict := s.readScan(ctx, res)
+			if verdict == nil && d.StackEvent != readingScan {
+				d.StackEvent = readingScan
+				return s.store.UpdateDeployment(ctx, d)
+			}
+			d.ScanFindings = findings
+			passed := verdict != nil && verdict.Blocked == 0
+			d.ScanPassed = &passed
+			switch {
+			case verdict != nil && verdict.Blocked > 0:
+				reason = scan.Summary(findings, true)
+			case verdict != nil:
+				reason = "The image could not be pushed after a clean security scan; the build log has the details"
+			default:
+				reason = "The security scan could not run, or the image push failed; the build log has the details"
+			}
 		} else if res.FailedPhase != "" {
 			reason = "Build failed in " + strings.ToLower(res.FailedPhase)
 		}
@@ -184,11 +234,33 @@ func (s *Service) pollBuild(ctx context.Context, app domain.App, d domain.Deploy
 	_ = s.aws.SSM.Delete(ctx, s.tokenParam(d))
 	t := true
 	d.ScanPassed = &t
+	// A passing scan can still carry findings an admin allowed; keep them
+	// on the record so the exception is visible where the deployment is.
+	if findings, verdict := s.readScan(ctx, res); verdict != nil && len(findings) > 0 {
+		d.ScanFindings = findings
+	}
 	d.ImageURI = digest
 	d.BuildStatus = domain.PhaseSucceeded
 	d.StackEvent = "Built"
 	s.log.Info("build succeeded", "app", app.Name, "deployment", d.Number, "image", digest)
 	return s.store.UpdateDeployment(ctx, d)
+}
+
+// readScan pulls the gate's marker lines out of the build log.
+func (s *Service) readScan(ctx context.Context, res awsx.BuildResult) ([]domain.ScanFinding, *scan.Verdict) {
+	if res.LogGroup == "" || res.LogStream == "" {
+		return nil, nil
+	}
+	lines, err := s.aws.Logs.Grep(ctx, res.LogGroup, res.LogStream, scan.LogFilter, 400)
+	if err != nil {
+		s.log.Warn("read scan results from build log", "stream", res.LogStream, "err", err)
+		return nil, nil
+	}
+	msgs := make([]string, 0, len(lines))
+	for _, l := range lines {
+		msgs = append(msgs, l.Message)
+	}
+	return scan.Parse(msgs)
 }
 
 // --- rollout -----------------------------------------------------------------

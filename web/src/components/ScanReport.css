@@ -1,0 +1,53 @@
+.scan__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.scan__item {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.scan__item.is-allowed {
+  opacity: 0.75;
+}
+
+.scan__head {
+  gap: 8px;
+  align-items: center;
+}
+
+.scan__what {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.scan__id a {
+  color: var(--ink-2);
+}
+
+.scan__advice {
+  margin: 0;
+}
+
+.scan__advice code {
+  background: var(--surface-3);
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 0.92em;
+}
+
+.scan__allow {
+  gap: 8px;
+  align-items: center;
+}

@@ -169,12 +169,11 @@ breaker, no public IP, ECS Exec off, log retention set, sign-in via ALB
 `authenticate-oidc` with the secret as a dynamic reference. Added bucket
 versioning and zero-downtime rolls.
 
-Open, decision: **sign-in is a UI default, not a server rule.** The wizard
-now defaults it on when a database is attached; the API still accepts
-`requireAuth: false` with a database. Making the server refuse that (or
-force it on when storage or a database is attached later in Settings) is a
-product decision. Recommendation: leave it a default for now; the audit log
-shows who turned it off.
+~~Open, decision: sign-in is a UI default, not a server rule.~~ Closed on
+2026-09-03: every web app requires sign-in unless an admin makes it public
+(`requireAuth: false` is `403` for members at creation and in Settings,
+`runway.json` cannot turn it off, and each public app is an `app.public`
+audit row).
 
 ## Egress evidence
 
@@ -221,6 +220,25 @@ stacks; each is one command, run once, as an account admin:
 | ~~No budget or billing alarm~~ | Done in CDK on 2026-09-03: the `billing` stack. Set the `BUDGET_EMAILS` repository variable before the next deploy, then click the SNS confirmation mail. | none |
 | No CloudWatch alarms | Nothing pages when the control plane is down, the ALB throws 5xx, or RDS runs out of storage. The Metrics tab shows it, nobody is told. | Suggested first three: `HealthyHostCount` < 1 on the control plane target group, RDS `FreeStorageSpace` < 2 GB, ALB `HTTPCode_ELB_5XX_Count` > 50 in 5 min. Route to the Slack webhook via SNS + a Chatbot, or email. |
 
+## Before opening Runway to non-engineers (done 2026-09-03)
+
+- **Plain-English scan failures.** A blocked build says which package, what
+  version fixes it, and the command to run (npm, Go, pip, bundler,
+  composer, cargo; base-image packages and checked-in secrets get their own
+  wording). Findings are stored on the deployment and shown on the
+  Deployments tab and in the Slack card.
+- **Admin per-CVE allow.** Admin → Allowed vulnerabilities, or "Allow … on
+  every app" from the blocked deployment, with a mandatory note; the next
+  build reports the finding instead of stopping. Secrets can never be
+  allowed. Every allow and removal is audited.
+- **Sign-in on by default, public is an admin action.** See above.
+- **Repository allowlist policy.** Deny by default; checked at creation and
+  at the start of every deployment, so removing a rule stops the apps behind
+  it visibly (`deploy.blocked`); members ask from the wizard and admins see
+  the request with a one-click Allow. Still Alex's call: which standing
+  rule to add for non-engineers (the recommendation is a naming prefix such
+  as `sandbox-*`, so a new repo named that way deploys without a ticket).
+
 ## Decisions still open
 
 In priority order; each is a cost or product call rather than a defect.
@@ -229,8 +247,8 @@ In priority order; each is a cost or product call rather than a defect.
 2. Second NAT gateway (~$33/mo) for egress redundancy.
 3. CloudWatch alarms and where they route.
 4. Config + Security Hub, or Control Tower enrolment.
-5. Make sign-in a server-side requirement for apps with a database or
-   storage, rather than a wizard default.
+5. ~~Make sign-in a server-side requirement.~~ Done 2026-09-03: on for every
+   web app, public is admin-only.
 6. `audit_log` row retention. Rows are kept forever; only SQL text is
    redacted at 90 days. A 400-day cap would be the usual baseline.
 7. Enhanced ECR scanning, and a lifecycle policy on `runway/dex`.

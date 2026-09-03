@@ -16,9 +16,11 @@ works:
 
 Bad values are ignored one field at a time and shown as warnings (in the
 wizard, and as an "applied runway.json" entry in the app's activity), never a
-hard stop. Three things the file does not do on a deploy: change the app's
-kind, remove a database or storage (someone has to do that in Settings on
-purpose), or apply on a rollback, which reuses an old commit.
+hard stop. Four things the file does not do: change the app's kind, remove a
+database or storage (someone has to do that in Settings on purpose), make an
+app public (`requireSignIn: false` is ignored with a warning while sign-in is
+on; only an admin can turn it off, in Settings), or apply on a rollback,
+which reuses an old commit.
 
 Editors autocomplete it from the schema at
 `https://runway.sandbox.fufild.com/runway.schema.json`.
@@ -63,7 +65,7 @@ Editors autocomplete it from the schema at
 | `deploy.cpu` | 256, 512, 1024 | |
 | `deploy.memoryMb` | 512, 1024, 2048 | |
 | `deploy.replicas` | 0, 1, 2 | Web apps. |
-| `deploy.requireSignIn` | boolean | Web apps. |
+| `deploy.requireSignIn` | boolean | Web apps. Sign-in is on for every app; `true` turns it back on, `false` is ignored (making an app public is an admin action). |
 | `addons.database` | boolean | Postgres as `DATABASE_URL`. |
 | `addons.redis` | boolean | Redis sidecar as `REDIS_URL`. |
 | `addons.storage` | `true` or `{ "retentionDays": 0 \| 30 \| 90 \| 365 }` | S3 bucket as `S3_BUCKET`; `true` means 90 days; 0 keeps forever. |

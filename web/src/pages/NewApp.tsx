@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../api/client'
 import type { Builder, Cpu, Meta, Plan, Repo, Replicas, RunwayConfig } from '../api/types'
@@ -62,7 +62,7 @@ export function defaultConfig(repo: Repo): NewAppConfig {
     memoryMb: 512,
     replicas: 1,
     wantDatabase: false,
-    requireAuth: false,
+    requireAuth: true,
     kind: 'web',
     schedule: '0 9 * * *',
     timeoutMinutes: 60,
@@ -97,7 +97,7 @@ export function applyRunwayConfig(c: NewAppConfig, r: RunwayConfig | null): NewA
 const STEPS = ['Repository', 'Configure', 'Confirm']
 
 export function NewApp() {
-  const { meta } = useSession()
+  const { meta, me } = useSession()
   const toast = useToast()
   const navigate = useNavigate()
   const [repo, setRepo] = useState<Repo | null>(null)
@@ -179,6 +179,7 @@ export function NewApp() {
         <Configure
           repo={repo}
           meta={meta}
+          isAdmin={me.role === 'admin'}
           config={config}
           plan={plan}
           onPlan={setPlan}
@@ -229,6 +230,16 @@ function GitHubNotReady({ installUrl, org }: { installUrl: string; org: string }
 function PickRepo({ onPick, installUrl, org }: { onPick: (r: Repo) => void; installUrl: string; org: string }) {
   const { data, error, loading, reload } = usePoll(api.repos)
   const [query, setQuery] = useState('')
+  const toast = useToast()
+  async function request(r: Repo, note: string) {
+    try {
+      await api.requestRepo(r.id, note)
+      toast.notify(`Asked the admins to allow ${r.fullName}.`)
+    } catch (e) {
+      toast.fail(e instanceof ApiError ? e.message : 'Could not send the request.')
+      throw e
+    }
+  }
   return (
     <div className="stack">
       <Input
@@ -266,13 +277,17 @@ function PickRepo({ onPick, installUrl, org }: { onPick: (r: Repo) => void; inst
           want to deploy, then come back.
         </Notice>
       )}
-      {data && data.length > 0 && <RepoList repos={data} query={query} onPick={onPick} />}
+      {data && data.length > 0 && <RepoList repos={data} query={query} onPick={onPick} onRequest={request} />}
     </div>
   )
 }
 
-/** The pickable list. Already-deployed and non-allowlisted repos are shown but disabled, with the reason. */
-export function RepoList({ repos, query, onPick }: { repos: Repo[]; query: string; onPick: (r: Repo) => void }) {
+/**
+ * The pickable list. Already-deployed repos are shown but disabled. A repo
+ * no rule allows is shown with an "Ask an admin" action instead of a button:
+ * the request lands in the admins' Slack channel and on the Admin page.
+ */
+export function RepoList({ repos, query, onPick, onRequest }: { repos: Repo[]; query: string; onPick: (r: Repo) => void; onRequest?: (r: Repo, note: string) => Promise<void> }) {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
     return repos.filter((r) => !q || r.fullName.toLowerCase().includes(q))
@@ -280,18 +295,11 @@ export function RepoList({ repos, query, onPick }: { repos: Repo[]; query: strin
   return (
     <div className="repolist" role="list">
       {filtered.length === 0 && <div className="repo repo--empty dim">No repositories match “{query}”.</div>}
-      {filtered.map((r) => {
-        const disabled = !!r.appName || !r.allowed
-        return (
-          <button
-            key={r.id}
-            type="button"
-            role="listitem"
-            className="repo"
-            disabled={disabled}
-            title={!r.allowed ? 'Not on the allowlist. An admin can add it under Admin → Deployable repositories.' : undefined}
-            onClick={() => onPick(r)}
-          >
+      {filtered.map((r) =>
+        !r.allowed && !r.appName ? (
+          <NotAllowedRepo key={r.id} repo={r} onRequest={onRequest} />
+        ) : (
+          <button key={r.id} type="button" role="listitem" className="repo" disabled={!!r.appName} onClick={() => onPick(r)}>
             <span className="repo__text">
               <span className="repo__name">{r.fullName}</span>
               <span className="repo__meta">
@@ -303,15 +311,65 @@ export function RepoList({ repos, query, onPick }: { repos: Repo[]; query: strin
                 <span className="small dim">
                   deployed as <span className="mono">{r.appName}</span>
                 </span>
-              ) : !r.allowed ? (
-                <Chip>not on the allowlist</Chip>
               ) : (
                 <span className="small repo__go">Select →</span>
               )}
             </span>
           </button>
-        )
-      })}
+        ),
+      )}
+    </div>
+  )
+}
+
+function NotAllowedRepo({ repo: r, onRequest }: { repo: Repo; onRequest?: (r: Repo, note: string) => Promise<void> }) {
+  const [asking, setAsking] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [sent, setSent] = useState(false)
+  return (
+    <div role="listitem" className="repo repo--blocked">
+      <span className="repo__text">
+        <span className="repo__name">{r.fullName}</span>
+        <span className="repo__meta">
+          {r.private ? 'Private' : 'Public'} · {r.defaultBranch} · pushed {relativeTime(r.pushedAt)}
+        </span>
+        {asking && !sent && (
+          <form
+            className="row row--wrap repo__ask"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!onRequest) return
+              setBusy(true)
+              void onRequest(r, note.trim())
+                .then(() => setSent(true))
+                .finally(() => setBusy(false))
+            }}
+          >
+            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What it is for (optional)" style={{ width: 280 }} autoFocus />
+            <Button type="submit" size="sm" variant="primary" loading={busy}>
+              Send to the admins
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setAsking(false)} disabled={busy}>
+              Cancel
+            </Button>
+          </form>
+        )}
+      </span>
+      <span className="repo__side">
+        {sent ? (
+          <Chip tone="ok">asked</Chip>
+        ) : (
+          <>
+            <Chip title="Only repositories an admin has allowed can be deployed.">not allowed yet</Chip>
+            {onRequest && !asking && (
+              <Button size="sm" variant="ghost" onClick={() => setAsking(true)}>
+                Ask an admin
+              </Button>
+            )}
+          </>
+        )}
+      </span>
     </div>
   )
 }
@@ -321,6 +379,7 @@ export function RepoList({ repos, query, onPick }: { repos: Repo[]; query: strin
 export function Configure({
   repo,
   meta,
+  isAdmin,
   config,
   plan,
   onPlan,
@@ -331,6 +390,8 @@ export function Configure({
 }: {
   repo: Repo
   meta: Meta
+  /** Admins may create a public app; everyone else gets sign-in on. */
+  isAdmin: boolean
   config: NewAppConfig
   plan: Plan | null
   onPlan: (p: Plan | null) => void
@@ -342,8 +403,9 @@ export function Configure({
   const [planError, setPlanError] = useState<string | null>(null)
   const [planLoading, setPlanLoading] = useState(!plan)
   const set = <K extends keyof NewAppConfig>(k: K, v: NewAppConfig[K]) => onChange({ ...config, [k]: v })
-  // True once the user has flipped "Require sign-in" themselves.
-  const authTouched = useRef(false)
+  // Sign-in is on for every app; only an admin can create a public one. If
+  // the repo's runway.json asked for public, a member is told why it stays on.
+  const fileWantsPublic = plan?.config?.requireSignIn === false
 
   // Run detection on entry and whenever the root folder settles; the plan fills the build fields.
   const rootDir = config.rootDir
@@ -509,31 +571,33 @@ export function Configure({
 
           <Switch
             checked={config.wantDatabase}
-            onChange={(v) => {
-              // An app with its own data defaults to sign-in on. The user can
-              // still turn it off; an explicit choice is never overridden.
-              if (v && meta.authGating && !authTouched.current) onChange({ ...config, wantDatabase: true, requireAuth: true })
-              else set('wantDatabase', v)
-            }}
+            onChange={(v) => set('wantDatabase', v)}
             label="Add a Postgres database"
-            hint="A private database just for this app, handed to it as DATABASE_URL. Turns on sign-in unless you say otherwise."
+            hint="A private database just for this app, handed to it as DATABASE_URL."
           />
 
           {config.kind === 'web' && (
-          <Switch
-            checked={config.requireAuth && meta.authGating}
-            disabled={!meta.authGating}
-            onChange={(v) => {
-              authTouched.current = true
-              set('requireAuth', v)
-            }}
-            label="Require sign-in"
-            hint={
-              meta.authGating
-                ? 'Visitors must sign in with a fufild.com Google account before they see the app. The app receives the signed-in email in a header.'
-                : 'Not available yet: an admin needs to finish the sign-in setup.'
-            }
-          />
+            <>
+              <Switch
+                checked={meta.authGating && (isAdmin ? config.requireAuth : true)}
+                disabled={!meta.authGating || !isAdmin}
+                onChange={(v) => set('requireAuth', v)}
+                label="Require sign-in"
+                hint={
+                  !meta.authGating
+                    ? 'Not available yet: an admin needs to finish the sign-in setup.'
+                    : isAdmin
+                      ? 'On for every app. Off makes the app reachable by anyone on the internet; only admins can do that, and it is recorded.'
+                      : 'On for every app: visitors sign in with a fufild.com Google account first, and the app receives their email in a header. An admin can make the app public after it is created.'
+                }
+              />
+              {fileWantsPublic && meta.authGating && !isAdmin && (
+                <Notice tone="warn">
+                  The repository's <span className="mono">runway.json</span> asks for a public app. Making an app public is an admin action, so sign-in stays on; ask an admin
+                  once it exists.
+                </Notice>
+              )}
+            </>
           )}
 
           <details className="newapp__advanced">
@@ -630,16 +694,16 @@ export function Confirm({
               {
                 key: 'Add-ons',
                 value:
-                  config.wantDatabase || config.wantCache || config.wantStorage || config.jobs.length > 0 || (config.kind === 'web' && config.requireAuth && meta.authGating) ? (
+                  config.wantDatabase || config.wantCache || config.wantStorage || config.jobs.length > 0 || (config.kind === 'web' && meta.authGating) ? (
                     <span className="row row--wrap" style={{ gap: 6 }}>
                       {config.wantDatabase && <Chip tone="ok">Postgres</Chip>}
                       {config.wantCache && <Chip tone="ok">Redis</Chip>}
                       {config.wantStorage && <Chip tone="ok">Storage · {config.storageRetentionDays === 0 ? 'kept forever' : `${config.storageRetentionDays} days`}</Chip>}
                       {config.kind === 'web' && config.jobs.map((j) => <Chip key={j.name} mono>{j.name}</Chip>)}
-                      {config.kind === 'web' && config.requireAuth && meta.authGating && <Chip tone="accent">Sign-in required</Chip>}
+                      {config.kind === 'web' && meta.authGating && (config.requireAuth ? <Chip tone="accent">Sign-in required</Chip> : <Chip tone="warn">Public · no sign-in</Chip>)}
                     </span>
                   ) : (
-                    <span className="dim">None. You can add Postgres, Redis, storage or sign-in later.</span>
+                    <span className="dim">None. You can add Postgres, Redis or storage later.</span>
                   ),
               },
               ...(plan ? [{ key: 'First deployment', value: <span>

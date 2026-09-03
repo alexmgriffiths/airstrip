@@ -132,11 +132,44 @@ phases:
           --scanners vuln,secret --format table "${IMAGE_TAG}" || true
 
         echo "== trivy: gate (HIGH/CRITICAL in app code, app dependencies, or OS packages fail the build) =="
-        trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
-          --scanners vuln,secret --format table \
+        # The gate scans once to JSON, prints the table from it, then decides.
+        # Every finding is echoed as one RUNWAY_FINDING line and the verdict as
+        # one RUNWAY_SCAN line: the control plane reads those back from the log
+        # and explains them in plain words on the deployment. TRIVY_ALLOW is
+        # the admins' allow list (vulnerability ids separated by spaces); an
+        # allowed finding is reported, not blocking. Secrets are never allowed.
+        trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
+          --scanners vuln,secret --format json --output scan.json \
           --skip-dirs /layers --skip-dirs layers \
           --skip-files '/etc/ssh/ssh_host_*_key' \
           "${IMAGE_TAG}"
+        trivy convert --format table scan.json || true
+        FINDINGS='
+          def allowed: . as $id | ($allow | index(" " + $id + " ")) != null;
+          [ .Results[]? as $r
+            | ( $r.Vulnerabilities[]?
+                | { kind: "vuln", id: .VulnerabilityID, package: .PkgName,
+                    path: ((.PkgPath // "") | if . == "" then $r.Target else . end),
+                    type: ($r.Type // ""), class: ($r.Class // ""),
+                    installed: (.InstalledVersion // ""), fixed: (.FixedVersion // ""),
+                    severity: (.Severity // ""), title: ((.Title // "")[:160]),
+                    url: (.PrimaryURL // ""), line: 0,
+                    allowed: (.VulnerabilityID | allowed) } ),
+              ( $r.Secrets[]?
+                | { kind: "secret", id: .RuleID, package: "", path: $r.Target,
+                    type: "secret", class: "secret", installed: "", fixed: "",
+                    severity: (.Severity // ""), title: ((.Title // "")[:160]),
+                    url: "", line: (.StartLine // 0), allowed: false } )
+          ]'
+        ALLOW=" ${TRIVY_ALLOW:-} "
+        jq -c --arg allow "$ALLOW" "${FINDINGS} | .[:200] | .[]" scan.json | sed 's/^/RUNWAY_FINDING /'
+        TOTAL=$(jq -r --arg allow "$ALLOW" "${FINDINGS} | length" scan.json)
+        BLOCKED=$(jq -r --arg allow "$ALLOW" "${FINDINGS} | map(select(.allowed | not)) | length" scan.json)
+        echo "RUNWAY_SCAN {\"total\":${TOTAL},\"blocked\":${BLOCKED},\"allowed\":$((TOTAL - BLOCKED))}"
+        if [[ "${BLOCKED}" != "0" ]]; then
+          echo "security scan blocked the build: ${BLOCKED} finding(s) need a fix (or an admin's allow)" >&2
+          exit 1
+        fi
 
         docker push "${IMAGE_TAG}"
         DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_TAG}")"

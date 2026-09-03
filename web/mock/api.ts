@@ -10,7 +10,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
-import type { AllowRule, App, AuditEvent, CronJob, CronRun, Deployment, EnvVar, LogLine, Repo, User } from '../src/api/types.ts'
+import type { AllowRequest, AllowRule, App, AuditEvent, CronJob, CronRun, Deployment, EnvVar, LogLine, Repo, ScanAllow, User } from '../src/api/types.ts'
 import * as fx from '../src/fixtures.ts'
 
 type State = {
@@ -23,6 +23,8 @@ type State = {
   env: Record<string, EnvVar[]>
   audit: AuditEvent[]
   allowlist: AllowRule[]
+  allowRequests: AllowRequest[]
+  scanAllowlist: ScanAllow[]
   runtimeLogs: Record<string, LogLine[]>
   buildStarted: Record<string, number>
   objects: Record<string, MockObject[]>
@@ -60,6 +62,8 @@ function seed(): State {
     env: { echo: clone(fx.envVars), 'sandbox-hello': [], 'sales-sync': [{ key: 'DATABASE_URL', updatedBy: 'runway', updatedAt: now() }] },
     audit: clone(fx.audit),
     allowlist: clone(fx.allowlist),
+    allowRequests: clone(fx.allowRequests),
+    scanAllowlist: clone(fx.scanAllowlist),
     runtimeLogs: { echo: clone(fx.runtimeLogs), 'sandbox-hello': [], 'sales-sync': [] },
     buildStarted: {},
     objects: { echo: fx.storageObjects.map((o) => ({ ...o, contentType: o.contentType ?? 'application/octet-stream' })) },
@@ -97,6 +101,8 @@ function startDeployment(a: App, opts: { trigger: Deployment['trigger']; by: str
     rolloutStatus: 'pending',
     imageUri: opts.image ?? '',
     scanPassed: null,
+    scanFindings: [],
+    scanSummary: '',
     stackEvent: '',
     startedAt: now(),
     finishedAt: null,
@@ -116,9 +122,17 @@ function startDeployment(a: App, opts: { trigger: Deployment['trigger']; by: str
   })
   step(9000, () => {
     if (fail) {
+      // Blocked by the scan, minus whatever an admin has allowed since.
+      const allowed = new Set(state.scanAllowlist.map((r) => r.id))
+      d.scanFindings = clone(fx.scanFindings).map((f) => ({ ...f, allowed: f.allowed || allowed.has(f.id) }))
+      const blocking = d.scanFindings.filter((f) => !f.allowed)
       d.status = 'failed'
       d.buildStatus = 'failed'
       d.scanPassed = false
+      d.scanSummary = blocking.length
+        ? `The security scan blocked this build: ${blocking.length} finding${blocking.length === 1 ? '' : 's'} need a fix. Each one below says what to update.`
+        : fx.scanFailedDeployment.scanSummary
+      d.stackEvent = d.scanSummary
       d.rolloutStatus = 'skipped'
       d.finishedAt = now()
       log('github', 'deployment.failed', a.name, { number, reason: 'scan' })
@@ -221,6 +235,20 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
     return send(res, 200, isStatic ? { ...fx.plan, framework: 'static', builder: 'static', buildCommand: '', startCommand: '', outputDir: 'public', notes: ['No package.json; serving files as they are.'], config: null } : fx.plan)
   }
 
+  mm = p.match(/^\/api\/v1\/repos\/(\d+)\/request$/)
+  if (mm && m === 'POST') {
+    const repo = state.repos.find((r) => r.id === Number(mm![1]))
+    if (!repo) return err(res, 404, 'Repository not found.')
+    if (repo.allowed) return err(res, 409, 'this repository is already deployable')
+    const b = await body(req)
+    const note = String(b.note ?? '').trim()
+    const existing = state.allowRequests.find((q) => q.repo === repo.fullName)
+    if (existing) Object.assign(existing, { by: state.me.email, note: note || existing.note, at: now(), count: existing.count + 1 })
+    else state.allowRequests.unshift({ repo: repo.fullName, by: state.me.email, note, at: now(), count: 1 })
+    log(state.me.email, 'allowlist.request', null, { repo: repo.fullName, note })
+    return send(res, 204)
+  }
+
   // ---- apps
   if (p === '/api/v1/apps' && m === 'GET') return send(res, 200, state.me.role === 'admin' ? state.apps : state.apps.filter((a) => a.ownerId === state.me.id))
   if (p === '/api/v1/apps' && m === 'POST') {
@@ -233,6 +261,10 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
     if (!repo.allowed) return err(res, 403, 'This repository is not on the allowlist.')
     if (b.requireAuth && !fx.meta.authGating) return err(res, 503, 'Sign-in gating is not configured.')
     const kind: App['kind'] = b.kind === 'job' ? 'job' : 'web'
+    // Sign-in is on unless an admin says otherwise.
+    const requireAuth = kind === 'web' && fx.meta.authGating && (b.requireAuth === undefined || b.requireAuth === null ? true : !!b.requireAuth)
+    if (kind === 'web' && fx.meta.authGating && !requireAuth && state.me.role !== 'admin')
+      return err(res, 403, 'making an app reachable without signing in is an admin action; ask an admin to make it public under Settings → Sign-in')
     const sched = kind === 'job' ? describeSchedule(String(b.schedule ?? '')) : null
     if (kind === 'job' && !sched) return err(res, 400, 'invalid schedule: use "every 15 minutes", a five-field cron line like "0 9 * * 1-5", or rate(...) / cron(...)')
     const a: App = {
@@ -261,7 +293,7 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       notify: true,
       hasDatabase: !!b.wantDatabase,
       hasCache: !!b.wantCache,
-      requireAuth: kind === 'web' && !!b.requireAuth,
+      requireAuth,
       hasStorage: !!b.wantStorage,
       storageRetentionDays: b.wantStorage ? Number(b.storageRetentionDays ?? 90) : 0,
       status: 'new',
@@ -285,6 +317,7 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
     state.env[name] = a.hasDatabase ? [{ key: 'DATABASE_URL', updatedBy: 'runway', updatedAt: now() }] : []
     state.runtimeLogs[name] = []
     log(state.me.email, 'app.created', name, { repo: repo.fullName })
+    if (kind === 'web' && fx.meta.authGating && !requireAuth) log(state.me.email, 'app.public', name, { at: 'create' })
     if (a.hasDatabase) log(state.me.email, 'database.provisioned', name)
     startDeployment(a, { trigger: 'push', by: 'github', sha: fx.plan.headSha, message: fx.plan.headMessage })
     return send(res, 201, a)
@@ -301,9 +334,12 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
     if (rest === '' && m === 'PATCH') {
       const b = await body(req)
       const before = a.requireAuth
+      if ('requireAuth' in b && before && !b.requireAuth && state.me.role !== 'admin')
+        return err(res, 403, 'making an app reachable without signing in is an admin action; ask an admin to make it public under Settings → Sign-in')
       Object.assign(a, b)
       a.updatedAt = now()
       log(state.me.email, 'app.updated', name, b)
+      if ('requireAuth' in b && before && !b.requireAuth) log(state.me.email, 'app.public', name, { at: 'settings' })
       if ('requireAuth' in b && b.requireAuth !== before && a.latestDeployment && a.status === 'active') {
         startDeployment(a, { trigger: 'manual', by: state.me.email, image: a.latestDeployment.imageUri, sha: a.latestDeployment.commitSha, message: a.latestDeployment.commitMessage })
       }
@@ -615,6 +651,27 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
     return send(res, 200, u)
   }
   if (p === '/api/v1/admin/audit') return send(res, 200, state.audit.slice(0, Number(url.searchParams.get('limit') ?? 200)))
+  if (p === '/api/v1/admin/allowlist/requests' && m === 'GET')
+    return send(res, 200, state.allowRequests.filter((q) => !state.allowlist.some((r) => matches(r.pattern, { fullName: q.repo, name: q.repo.split('/')[1] ?? q.repo } as Repo))))
+  if (p === '/api/v1/admin/scan-allowlist' && m === 'GET') return send(res, 200, state.scanAllowlist)
+  if (p === '/api/v1/admin/scan-allowlist' && m === 'POST') {
+    const b = await body(req)
+    const id = String(b.id ?? '').trim()
+    if (!/^(CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|[A-Za-z0-9][A-Za-z0-9._:-]{2,63})$/.test(id))
+      return err(res, 400, 'that does not look like a vulnerability id (expected CVE-YYYY-NNNN or GHSA-xxxx-xxxx-xxxx)')
+    state.scanAllowlist = state.scanAllowlist.filter((r) => r.id !== id)
+    state.scanAllowlist.unshift({ id, note: String(b.note ?? ''), addedBy: state.me.email, addedAt: now() })
+    log(state.me.email, 'scan.allow', typeof b.appName === 'string' && b.appName ? b.appName : null, { id, note: b.note, ...(b.appName ? { app: b.appName, deployment: b.deployment } : {}) })
+    return send(res, 200, state.scanAllowlist)
+  }
+  mm = p.match(/^\/api\/v1\/admin\/scan-allowlist\/(.+)$/)
+  if (mm && m === 'DELETE') {
+    const id = decodeURIComponent(mm[1])
+    if (!state.scanAllowlist.some((r) => r.id === id)) return err(res, 404, 'not found')
+    state.scanAllowlist = state.scanAllowlist.filter((r) => r.id !== id)
+    log(state.me.email, 'scan.unallow', null, { id })
+    return send(res, 204)
+  }
   if (p === '/api/v1/admin/allowlist' && m === 'GET') return send(res, 200, state.allowlist)
   if (p === '/api/v1/admin/allowlist' && m === 'POST') {
     const b = await body(req)

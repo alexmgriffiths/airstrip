@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError } from '../../api/client'
+import type { Deployment, ScanFinding } from '../../api/types'
 import { BuildLog } from '../../components/BuildLog'
+import { useSession } from '../../components/Session'
 import { Button } from '../../ui/Button/Button'
 import { DeploymentTimeline } from '../../components/DeploymentTimeline'
 import { usePoll } from '../../lib/usePoll'
@@ -12,8 +14,18 @@ import { useApp } from '../AppDetail'
 
 export function Deployments() {
   const { app, reloadApp, lastStarted, deployNow, deploying } = useApp()
+  const { me } = useSession()
   const toast = useToast()
   const [open, setOpen] = useState<number | null>(null)
+
+  async function allowFinding(d: Deployment, f: ScanFinding, note: string) {
+    try {
+      await api.addScanAllow(f.id, note, { appName: app.name, deployment: d.number })
+      toast.notify(`${f.id} is allowed on every app from the next build. Press "Build again" to rebuild #${d.number}.`)
+    } catch (e) {
+      toast.fail(e instanceof ApiError ? e.message : 'Could not allow that finding.')
+    }
+  }
 
   const anyBusy = isInProgress(app.latestDeployment)
   const { data, error, loading, reload } = usePoll(() => api.deployments(app.name), {
@@ -73,6 +85,8 @@ export function Deployments() {
           canRollback={(d) => !!d.imageUri && d.number !== liveNumber && !anyBusy && app.status !== 'deleting'}
           onRollback={rollback}
           renderLog={(d) => <BuildLog appName={app.name} deployment={d} />}
+          onAllowFinding={me.role === 'admin' ? allowFinding : undefined}
+          onRetry={!anyBusy && app.status !== 'deleting' ? () => deployNow() : undefined}
         />
       )}
     </div>

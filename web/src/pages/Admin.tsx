@@ -50,6 +50,7 @@ function AdminInner() {
 
       <div className="stack stack--lg">
         <Allowlist />
+        <ScanAllowlist />
         <SlackNotifications />
 
         <Card>
@@ -172,20 +173,20 @@ function SlackNotifications() {
 function Allowlist() {
   const toast = useToast()
   const rules = usePoll(api.allowlist)
+  const requests = usePoll(api.allowRequests, { intervalMs: 30_000, active: true })
   const [pattern, setPattern] = useState('')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
 
-  async function add() {
-    const p = pattern.trim()
+  async function add(p = pattern.trim(), n = note.trim()) {
     if (!p) return
     setBusy(true)
     try {
-      await api.addAllow(p, note.trim())
+      await api.addAllow(p, n)
       toast.notify(`Added ${p}.`)
       setPattern('')
       setNote('')
-      await rules.reload()
+      await Promise.all([rules.reload(), requests.reload()])
     } catch (err) {
       toast.fail(err instanceof ApiError ? err.message : 'Could not add the rule.')
     } finally {
@@ -209,14 +210,34 @@ function Allowlist() {
         title="Deployable repositories"
         description={
           <>
-            Only repositories matching a rule can be deployed. Patterns are globs on the repo name, like <span className="mono">sandbox-*</span>.
-            Use <span className="mono">org/name</span> to match a full name.
+            Nothing deploys unless a rule allows its repository, and removing a rule stops the apps behind it on their next deployment. Patterns are
+            globs on the repo name, like <span className="mono">sandbox-*</span>; use <span className="mono">org/name</span> for one exact repository.
+            People who pick a repository that is not allowed can ask from the wizard; their requests land here and in Slack.
           </>
         }
       />
       {rules.error && (
         <CardBody>
           <ErrorNote>{rules.error}</ErrorNote>
+        </CardBody>
+      )}
+      {requests.data && requests.data.length > 0 && (
+        <CardBody className="stack stack--sm">
+          <span className="eyebrow">Asked for</span>
+          {requests.data.map((q) => (
+            <div key={q.repo} className="row row--between row--wrap" style={{ gap: 8 }}>
+              <span className="grow">
+                <span className="mono">{q.repo}</span> <span className="small muted">
+                  · {q.by}
+                  {q.count > 1 ? ` and ${q.count - 1} more` : ''} · {relativeTime(q.at)}
+                </span>
+                {q.note && <div className="small dim">“{q.note}”</div>}
+              </span>
+              <Button size="sm" variant="secondary" disabled={busy} onClick={() => void add(q.repo, q.note ? `Asked by ${q.by}: ${q.note}` : `Asked by ${q.by}`)}>
+                Allow {q.repo.split('/')[1] ?? q.repo}
+              </Button>
+            </div>
+          ))}
         </CardBody>
       )}
       {rules.loading && !rules.data && (
@@ -275,6 +296,119 @@ function Allowlist() {
             </Field>
             <Button type="submit" variant="primary" disabled={busy || !pattern.trim()} loading={busy}>
               Add rule
+            </Button>
+          </form>
+        }
+      />
+    </Card>
+  )
+}
+
+
+/**
+ * Vulnerability ids that do not block builds, on any app. An admin adds one
+ * from a blocked deployment ("Allow … on every app") or here; the next build
+ * reports it instead of stopping. Secrets are never allowed.
+ */
+function ScanAllowlist() {
+  const toast = useToast()
+  const rules = usePoll(api.scanAllowlist)
+  const [id, setId] = useState('')
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function add() {
+    const v = id.trim()
+    if (!v) return
+    setBusy(true)
+    try {
+      await api.addScanAllow(v, note.trim())
+      toast.notify(`${v} no longer blocks builds.`)
+      setId('')
+      setNote('')
+      await rules.reload()
+    } catch (err) {
+      toast.fail(err instanceof ApiError ? err.message : 'Could not allow that id.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function remove(v: string) {
+    try {
+      await api.removeScanAllow(v)
+      toast.notify(`${v} blocks builds again.`)
+      await rules.reload()
+    } catch (err) {
+      toast.fail(err instanceof ApiError ? err.message : 'Could not remove it.')
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader
+        title="Allowed vulnerabilities"
+        description="Every build is scanned, and a known vulnerability with a fix available blocks it. When one does not apply (a base-image package the app never calls, a fix that is not out yet), allow its id here and builds report it instead of stopping. Applies to every app; each decision is in the activity log."
+      />
+      {rules.error && (
+        <CardBody>
+          <ErrorNote>{rules.error}</ErrorNote>
+        </CardBody>
+      )}
+      {rules.loading && !rules.data && (
+        <CardBody>
+          <SkeletonTable rows={1} cols={3} />
+        </CardBody>
+      )}
+      {rules.data && rules.data.length === 0 && (
+        <CardBody>
+          <p className="dim small">Nothing allowed. Every HIGH or CRITICAL finding with a fix blocks the build.</p>
+        </CardBody>
+      )}
+      {rules.data && rules.data.length > 0 && (
+        <Table>
+          <thead>
+            <tr>
+              <th>Id</th>
+              <th>Why</th>
+              <th>Allowed</th>
+              <th aria-label="Actions" />
+            </tr>
+          </thead>
+          <tbody>
+            {rules.data.map((r) => (
+              <tr key={r.id}>
+                <td className="is-key mono">{r.id}</td>
+                <td>{r.note || <span className="dim">-</span>}</td>
+                <td className="small muted" title={dateTime(r.addedAt)}>
+                  {relativeTime(r.addedAt)} by {r.addedBy}
+                </td>
+                <td className="is-right">
+                  <ConfirmButton label="Remove" variant="ghost" question="Block builds on this again?" onConfirm={() => remove(r.id)} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      )}
+      <CardFooter
+        note={
+          <form
+            className="row row--wrap"
+            style={{ gap: 8, alignItems: 'flex-end' }}
+            onSubmit={(e) => {
+              e.preventDefault()
+              void add()
+            }}
+          >
+            <Field label="Vulnerability id" htmlFor="sa-id">
+              <Input id="sa-id" mono value={id} onChange={(e) => setId(e.target.value)} placeholder="CVE-2023-44270" spellCheck={false} required style={{ width: 220 }} />
+            </Field>
+            <Field label="Why it does not apply" htmlFor="sa-note">
+              <Input id="sa-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Kept in the activity log" required style={{ width: 300 }} />
+            </Field>
+            <Button type="submit" variant="primary" disabled={busy || !id.trim() || !note.trim()} loading={busy}>
+              Allow
             </Button>
           </form>
         }

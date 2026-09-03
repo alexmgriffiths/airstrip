@@ -84,9 +84,14 @@ func (s *Service) applyRepoConfig(ctx context.Context, app domain.App, d domain.
 			app.Replicas = *cfg.Replicas
 		}
 		if cfg.RequireSignIn != nil {
-			if *cfg.RequireSignIn && !s.AuthGatingAvailable() {
+			switch {
+			case *cfg.RequireSignIn && !s.AuthGatingAvailable():
 				warnings = append(warnings, "requireSignIn: sign-in gating is not available on this control plane")
-			} else {
+			case !*cfg.RequireSignIn && app.RequireAuth:
+				// The file can turn sign-in on, never off: making an app
+				// public is an admin's decision, taken in Settings.
+				warnings = append(warnings, "requireSignIn: false ignored; making an app public is an admin action (Settings → Sign-in)")
+			default:
 				set("requireSignIn", app.RequireAuth != *cfg.RequireSignIn)
 				app.RequireAuth = *cfg.RequireSignIn
 			}

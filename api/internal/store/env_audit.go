@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/jackc/pgx/v5"
+
 	"runway/api/internal/domain"
 )
 
@@ -62,6 +64,20 @@ func (s *Store) Audit(ctx context.Context, ev domain.AuditEvent) error {
 	return err
 }
 
+// ListAuditByAction returns the newest events of one action across the platform.
+func (s *Store) ListAuditByAction(ctx context.Context, action string, limit int) ([]domain.AuditEvent, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, at, coalesce(actor_id, ''), actor_email, action, coalesce(app_id, ''), coalesce(app_name, ''), detail
+		FROM audit_log WHERE action = $2 ORDER BY at DESC LIMIT $1`, limit, action)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAuditRows(rows)
+}
+
 // ListAudit returns events for one app (appID set) or the whole platform
 // (appID empty), newest first.
 func (s *Store) ListAudit(ctx context.Context, appID string, limit int) ([]domain.AuditEvent, error) {
@@ -80,6 +96,10 @@ func (s *Store) ListAudit(ctx context.Context, appID string, limit int) ([]domai
 		return nil, err
 	}
 	defer rows.Close()
+	return scanAuditRows(rows)
+}
+
+func scanAuditRows(rows pgx.Rows) ([]domain.AuditEvent, error) {
 	out := []domain.AuditEvent{}
 	for rows.Next() {
 		var ev domain.AuditEvent

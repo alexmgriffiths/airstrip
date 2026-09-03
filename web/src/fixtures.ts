@@ -2,7 +2,7 @@
 // and taken from the two apps that actually run on the sandbox, so stories
 // show what the platform looks like rather than lorem ipsum.
 
-import type { AllowRule, App, AuditEvent, CronJob, CronRun, DbResult, DbTable, Deployment, EgressConnection, EgressHost, EgressResult, EnvVar, LogLine, Meta, MetricRangeName, MetricsResult, Plan, Repo, RunwayConfig, StorageObject, User } from './api/types.ts'
+import type { AllowRequest, AllowRule, App, AuditEvent, CronJob, CronRun, DbResult, DbTable, Deployment, EgressConnection, EgressHost, EgressResult, EnvVar, LogLine, Meta, MetricRangeName, MetricsResult, Plan, Repo, RunwayConfig, ScanAllow, ScanFinding, StorageObject, User } from './api/types.ts'
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 
@@ -33,6 +33,8 @@ function deployment(partial: Partial<Deployment> & Pick<Deployment, 'number' | '
     rolloutStatus: done ? 'succeeded' : 'pending',
     imageUri: done ? '416417338600.dkr.ecr.us-east-1.amazonaws.com/runway/echo@sha256:9f3c…' : '',
     scanPassed: done ? true : null,
+    scanFindings: [],
+    scanSummary: '',
     stackEvent: '',
     startedAt: minutesAgo(125),
     finishedAt: done ? minutesAgo(122) : null,
@@ -64,6 +66,68 @@ export const deployingDeployment = deployment({
   startedAt: minutesAgo(3),
 })
 
+export const scanFindings: ScanFinding[] = [
+  {
+    kind: 'vuln',
+    id: 'GHSA-f82v-jwr5-mffw',
+    package: 'next',
+    path: 'workspace/node_modules/next/package.json',
+    installed: '15.0.0',
+    fixed: '15.2.3',
+    severity: 'CRITICAL',
+    title: 'Next.js: authorization bypass in middleware',
+    url: 'https://github.com/advisories/GHSA-f82v-jwr5-mffw',
+    line: 0,
+    allowed: false,
+    advice:
+      'Update next to 15.2.3 or later: run `npm install next@15.2.3` and push. If next is not in your package.json, another package brought it in; add `"overrides": { "next": "^15.2.3" }` to package.json, run `npm install`, and push.',
+  },
+  {
+    kind: 'vuln',
+    id: 'CVE-2023-44270',
+    package: 'postcss',
+    path: 'workspace/node_modules/postcss/package.json',
+    installed: '8.4.30',
+    fixed: '8.4.31',
+    severity: 'HIGH',
+    title: 'PostCSS: improper input validation in the line-return handling',
+    url: 'https://avd.aquasec.com/nvd/cve-2023-44270',
+    line: 0,
+    allowed: false,
+    advice:
+      'Update postcss to 8.4.31 or later: run `npm install postcss@8.4.31` and push. If postcss is not in your package.json, another package brought it in; add `"overrides": { "postcss": "^8.4.31" }` to package.json, run `npm install`, and push.',
+  },
+  {
+    kind: 'secret',
+    id: 'aws-access-key-id',
+    package: '',
+    path: 'workspace/.env.production',
+    installed: '',
+    fixed: '',
+    severity: 'CRITICAL',
+    title: 'AWS Access Key ID',
+    url: '',
+    line: 3,
+    allowed: false,
+    advice:
+      'A aWS Access Key ID is checked into workspace/.env.production (line 3). Remove it from the repository, rotate it, and put the value under Settings → Variables instead; the app reads it as an environment variable.',
+  },
+  {
+    kind: 'vuln',
+    id: 'CVE-2026-1111',
+    package: 'libssl3t64',
+    path: 'heroku/run:24 (ubuntu 24.04)',
+    installed: '3.0.13-0ubuntu3.4',
+    fixed: '3.0.13-0ubuntu3.5',
+    severity: 'HIGH',
+    title: 'openssl: timing side channel in RSA decryption',
+    url: 'https://avd.aquasec.com/nvd/cve-2026-1111',
+    line: 0,
+    allowed: true,
+    advice: 'Allowed by an admin, so it did not block this build. The fix is still to update libssl3t64 to 3.0.13-0ubuntu3.5 or later.',
+  },
+]
+
 export const scanFailedDeployment = deployment({
   number: 12,
   status: 'failed',
@@ -74,9 +138,25 @@ export const scanFailedDeployment = deployment({
   buildStatus: 'failed',
   rolloutStatus: 'skipped',
   scanPassed: false,
-  stackEvent: '',
+  scanFindings,
+  scanSummary:
+    "The security scan blocked this build: 1 secret in the app's files and 2 known vulnerabilities in the app's dependencies with a fix available. Each one below says what to update. (1 other finding allowed by an admin and not counted.)",
+  stackEvent:
+    "The security scan blocked this build: 1 secret in the app's files and 2 known vulnerabilities in the app's dependencies with a fix available. Each one below says what to update. (1 other finding allowed by an admin and not counted.)",
   startedAt: minutesAgo(60 * 49),
   finishedAt: minutesAgo(60 * 49 - 4),
+})
+
+/** A clean build that still carries an allowed finding, so the exception stays visible. */
+export const allowedScanDeployment = deployment({
+  number: 9,
+  status: 'superseded',
+  commitSha: 'e4b1c9d2a3f4e5d6c7b8a9f0e1d2c3b4a5f6e7d8',
+  commitMessage: 'Bump base image',
+  scanFindings: [scanFindings[3]],
+  scanSummary: 'Security scan passed. 1 finding allowed by an admin and reported below.',
+  startedAt: minutesAgo(60 * 80),
+  finishedAt: minutesAgo(60 * 80 - 3),
 })
 
 export const rolloutFailedDeployment = deployment({
@@ -287,6 +367,15 @@ export const audit: AuditEvent[] = [
 export const allowlist: AllowRule[] = [
   { pattern: 'sandbox-*', note: 'Anything prefixed sandbox- is fair game', addedBy: 'alex@fufild.com', addedAt: minutesAgo(60 * 24 * 7) },
   { pattern: 'fufild/echo', note: 'Demo app', addedBy: 'alex@fufild.com', addedAt: minutesAgo(60 * 24 * 6) },
+]
+
+export const allowRequests: AllowRequest[] = [
+  { repo: 'fufild/portal', by: 'sam@fufild.com', note: 'Customer portal prototype for the Q4 review', at: minutesAgo(40), count: 2 },
+  { repo: 'fufild/bff', by: 'priya@fufild.com', note: '', at: minutesAgo(60 * 30), count: 1 },
+]
+
+export const scanAllowlist: ScanAllow[] = [
+  { id: 'CVE-2026-1111', note: 'openssl in the heroku run image; not reachable from a web app, fix due in the next base image', addedBy: 'alex@fufild.com', addedAt: minutesAgo(60 * 5) },
 ]
 
 export const users: User[] = [

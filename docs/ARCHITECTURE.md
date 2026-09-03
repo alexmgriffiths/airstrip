@@ -15,14 +15,14 @@ path of least resistance now lands inside the controls instead of around them.
 | Stage | One stage, `sandbox`. Apps do not get uat/prod; the whole platform is the sandbox. |
 | Network | New VPC `10.50.0.0/16` (non-overlapping with fufild `10.30/16` and the earlier lisic sandbox `10.40/16`). |
 | Ingress | One shared internet-facing ALB. Wildcard ACM cert for `*.sandbox.fufild.com` requested by the `cert` stack (free, DNS-validated once in Cloudflare, auto-renewed), wildcard CNAME in Cloudflare. A new app needs zero DNS or cert work. |
-| Onboarding | GitHub App installed on the `fufild` org. Users pick a repo in the UI; pushes to the default branch deploy automatically. |
+| Onboarding | GitHub App installed on the `fufild` org. Users pick a repo in the UI; pushes to the default branch deploy automatically. Only repositories an admin has allowed can deploy (checked at creation and at the start of every deployment); anyone can ask for one from the wizard and the request reaches the admins in Slack and on the Admin page. |
 | Builds | Cloud Native Buildpacks in CodeBuild: Heroku's builder for dynamic apps (it installs `node_modules` in place, which Next.js/Turbopack requires), Paketo for static sites (nginx via its web-servers buildpack). A repo `Dockerfile` is honored verbatim. Railpack and Nixpacks were rejected as Railway projects. |
 | Deploy unit | One CloudFormation stack per app, synthesized by the control plane from a fixed template. Delete is one call and drift is visible. |
 | Storage | Opt-in private S3 bucket per app in its own stack, public access blocked, versioned (old versions kept 30 days), `S3_BUCKET` injected, task role scoped to that bucket. Retention is per app: 30/90/365 days or keep forever; a kept-forever bucket survives app deletion. |
 | Data | One shared Postgres. An app that asks for a database gets its own `DATABASE` and `ROLE`; the URL is written to SSM. Redis is an opt-in sidecar inside the app's own task (`localhost:6379`, nothing shared, no persistence). |
 | Secrets | Only SSM SecureString under `/runway/sandbox/apps/{app}/*`. The control plane never stores values, only key names and who changed them. Task roles can read only their own prefix. |
 | Auth | Google SSO restricted to the `fufild.com` domain. `member` manages their own apps, `admin` sees everything. |
-| App sign-in | An app can require a `fufild.com` Google sign-in before the ALB forwards to it (an `authenticate-oidc` listener action). The identity broker is self-hosted [Dex](https://dexidp.io), which federates to Google: Google registers exactly one redirect URI (Dex's `/callback`), and the control plane keeps Dex's single `runway-apps` OAuth client in sync with the app callbacks over Dex's gRPC API, so gating any app stays one-click. |
+| App sign-in | Every web app requires a `fufild.com` Google sign-in before the ALB forwards to it (an `authenticate-oidc` listener action). It is on by default; making an app public is an admin action, audited as `app.public`, and `runway.json` can turn sign-in on but never off. The identity broker is self-hosted [Dex](https://dexidp.io), which federates to Google: Google registers exactly one redirect URI (Dex's `/callback`), and the control plane keeps Dex's single `runway-apps` OAuth client in sync with the app callbacks over Dex's gRPC API, so gating any app stays one-click. |
 | Stack | Go control plane (`api/`), React + Vite UI with Storybook (`web/`), Go CDK for core infra (`infra/`), CodeBuild spec (`builder/`). |
 | App kinds | Chosen in the wizard: a **website** (always on, gets an address) or a **scheduled job** (no address, no always-on task; its start command runs on a schedule and exits, the way a Railway service with a cron schedule does). A job app's schedule lives in the header and is edited there; it gets a Runs tab instead of Metrics. |
 | Jobs | A command run inside the app's own image on a schedule, as a one-off task (EventBridge Scheduler → `ecs:RunTask` from the app's task definition, rendered into the app's stack). Same image, variables, database and roles as the service; nothing shared. The control plane records runs and stops one that outlives its limit. |
@@ -136,6 +136,12 @@ from Docker Hub and its anonymous rate limit), runs Trivy with HIGH/CRITICAL as 
 ECR tagged with the commit sha. The control plane resolves the digest from
 ECR afterwards. `local-build.sh` reproduces the build phase on a laptop.
 
+The gate scans once to JSON, prints the table, then writes one
+`RUNWAY_FINDING {json}` line per finding and one `RUNWAY_SCAN {totals}`
+line; `TRIVY_ALLOW` (space-separated vulnerability ids from the control
+plane) marks findings as allowed rather than blocking. The control plane
+reads those lines back with a filtered CloudWatch query once the build ends.
+
 ## Flows
 
 ### Create an app
@@ -154,7 +160,11 @@ ECR afterwards. `local-build.sh` reproduces the build phase on a laptop.
 1. GitHub delivers `push`; signature is verified against the webhook secret.
 2. Non-default-branch and delete events are acknowledged and ignored.
 3. A `Deployment` row is created and a CodeBuild build started with the app's
-   plan as environment overrides plus a fresh installation token.
+   plan as environment overrides plus a fresh installation token. If an image
+   tagged with that commit already exists in ECR (a retry after a failed
+   rollout, "Deploy now" on the current head), the build is skipped and the
+   rollout reuses it: app image tags are immutable, so a rebuild could only
+   fail at the push.
 4. On build success (and Trivy pass) the control plane updates the app's
    CloudFormation stack with the new image digest. ECS performs a rolling
    deployment with a circuit breaker; failure rolls back automatically.
@@ -205,7 +215,9 @@ enumerated rather than wildcarded:
 ## Guardrails (non-negotiable)
 
 - Secrets exist only in SSM SecureString. No `.env` files, no values in the DB, no values in logs.
-- Every image is Trivy-scanned. HIGH/CRITICAL vulnerabilities (with a fix available) in the app's code, its dependencies or the OS packages, or any secret in the app's files, fail the deploy. Findings inside the builder's toolchain layers and the base image's SSH host keys are reported in the build log but do not block, since users cannot fix them.
+- Every image is Trivy-scanned. HIGH/CRITICAL vulnerabilities (with a fix available) in the app's code, its dependencies or the OS packages, or any secret in the app's files, fail the deploy. Findings inside the builder's toolchain layers and the base image's SSH host keys are reported in the build log but do not block, since users cannot fix them. The gate writes each finding to the build log as a `RUNWAY_FINDING` line; the control plane reads them back (`internal/scan`), stores them on the deployment and explains each in plain words with the command to run. An admin can allow a vulnerability id on every app (Admin → Allowed vulnerabilities, or from the blocked deployment); the buildspec receives the list as `TRIVY_ALLOW` and reports those findings without blocking. Secrets can never be allowed.
+- Every web app requires sign-in. A member can turn it on, never off; making an app public is an admin action and is audited.
+- Nothing deploys unless the repository allowlist says so, at creation and at the start of every deployment; removing a rule stops the apps behind it, visibly.
 - Defaults 256 CPU / 512 MiB / 1 replica; ceilings 1024 / 2048 / 2.
 - Nothing in the account has a public IP except the ALB and NAT. RDS lives in isolated subnets.
 - Egress only via NAT. Ingress only via the ALB over HTTPS.

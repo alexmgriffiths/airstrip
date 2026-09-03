@@ -131,24 +131,29 @@ export function BuildSection({ app, onSave }: { app: App; onSave: SaveApp }) {
 
 // ---------- Sign-in ----------
 
-export function SignInSection({ app, gating, onSave }: { app: App; gating: boolean; onSave: SaveApp }) {
+export function SignInSection({ app, gating, isAdmin, onSave }: { app: App; gating: boolean; isAdmin: boolean; onSave: SaveApp }) {
   const f = useSectionForm({ requireAuth: app.requireAuth }, app.updatedAt)
   const [saving, setSaving] = useState(false)
   const willRedeploy = f.dirty && app.latestDeployment !== null && app.status === 'active'
+  // Every app requires sign-in unless an admin decides otherwise: a member
+  // can turn it on, never off.
+  const locked = gating && app.requireAuth && !isAdmin
   return (
     <SettingsCard
       id="signin"
       title="Sign-in"
-      description="Put the app behind a fufild.com Google sign-in. The app receives the signed-in person's email in a header."
+      description="Every app is behind a fufild.com Google sign-in unless an admin makes it public. The app receives the signed-in person's email in a header."
       tone={willRedeploy ? 'info' : 'default'}
       note={
         willRedeploy
-          ? `Saving redeploys ${app.name} right away so the change takes effect. It stays reachable during the rollout.${f.form.requireAuth ? ' The very first sign-in can take a minute to start working.' : ''}`
-          : 'Changing this redeploys the app.'
+          ? `Saving redeploys ${app.name} right away so the change takes effect. It stays reachable during the rollout.${f.form.requireAuth ? ' The very first sign-in can take a minute to start working.' : ' Anyone on the internet will be able to open it.'}`
+          : locked
+            ? 'Making an app public is an admin action. Ask an admin if this app should be reachable without signing in.'
+            : 'Changing this redeploys the app.'
       }
       dirty={f.dirty}
       saving={saving}
-      disabled={!gating}
+      disabled={!gating || locked}
       saveLabel={willRedeploy ? 'Save and redeploy' : 'Save'}
       onDiscard={f.reset}
       onSave={async () => {
@@ -161,12 +166,17 @@ export function SignInSection({ app, gating, onSave }: { app: App; gating: boole
       }}
     >
       {!gating && <Notice tone="accent">Not available yet: an admin needs to finish the sign-in setup.</Notice>}
+      {gating && !app.requireAuth && <Notice tone="warn">This app is public: anyone on the internet can open it. Turning sign-in on is one save.</Notice>}
       <Switch
         checked={f.form.requireAuth && gating}
-        disabled={!gating}
+        disabled={!gating || locked}
         onChange={(v) => f.set('requireAuth', v)}
         label="Require sign-in"
-        hint="Visitors must sign in before the app answers. Sign-in fails in Firefox private windows; that is a browser limitation."
+        hint={
+          isAdmin
+            ? 'Off makes the app reachable by anyone on the internet. Only admins can do that, and it is recorded in the activity log. Sign-in fails in Firefox private windows; that is a browser limitation.'
+            : 'Visitors must sign in before the app answers. Sign-in fails in Firefox private windows; that is a browser limitation.'
+        }
       />
     </SettingsCard>
   )

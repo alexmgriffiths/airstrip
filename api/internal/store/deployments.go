@@ -2,18 +2,31 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 
 	"runway/api/internal/domain"
 )
 
 const deployCols = `id, app_id, number, commit_sha, commit_message, trigger, triggered_by,
-	build_id, build_status, image_uri, scan_passed, rollout_status, stack_event, superseded, started_at, finished_at`
+	build_id, build_status, image_uri, scan_passed, scan_findings, rollout_status, stack_event, superseded, started_at, finished_at`
 
 func scanDeployment(row interface{ Scan(...any) error }) (domain.Deployment, error) {
 	var d domain.Deployment
+	var findings []byte
 	err := row.Scan(&d.ID, &d.AppID, &d.Number, &d.CommitSHA, &d.CommitMessage, &d.Trigger, &d.TriggeredBy,
-		&d.BuildID, &d.BuildStatus, &d.ImageURI, &d.ScanPassed, &d.RolloutStatus, &d.StackEvent, &d.Superseded, &d.StartedAt, &d.FinishedAt)
+		&d.BuildID, &d.BuildStatus, &d.ImageURI, &d.ScanPassed, &findings, &d.RolloutStatus, &d.StackEvent, &d.Superseded, &d.StartedAt, &d.FinishedAt)
+	if err == nil && len(findings) > 0 {
+		_ = json.Unmarshal(findings, &d.ScanFindings)
+	}
 	return d, wrapNotFound(err)
+}
+
+// findingsJSON is the column value: NULL for none, so the common case costs nothing.
+func findingsJSON(f []domain.ScanFinding) ([]byte, error) {
+	if len(f) == 0 {
+		return nil, nil
+	}
+	return json.Marshal(f)
 }
 
 // CreateDeployment assigns the next per-app number and inserts the row.
@@ -34,13 +47,17 @@ func (s *Store) CreateDeployment(ctx context.Context, d *domain.Deployment) erro
 	if d.ID == "" {
 		d.ID = NewID()
 	}
+	findings, err := findingsJSON(d.ScanFindings)
+	if err != nil {
+		return err
+	}
 	row := tx.QueryRow(ctx, `
 		INSERT INTO deployments (id, app_id, number, commit_sha, commit_message, trigger, triggered_by,
-			build_id, build_status, image_uri, scan_passed, rollout_status, stack_event)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+			build_id, build_status, image_uri, scan_passed, scan_findings, rollout_status, stack_event)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		RETURNING `+deployCols,
 		d.ID, d.AppID, d.Number, d.CommitSHA, d.CommitMessage, d.Trigger, d.TriggeredBy,
-		d.BuildID, d.BuildStatus, d.ImageURI, d.ScanPassed, d.RolloutStatus, d.StackEvent)
+		d.BuildID, d.BuildStatus, d.ImageURI, d.ScanPassed, findings, d.RolloutStatus, d.StackEvent)
 	created, err := scanDeployment(row)
 	if err != nil {
 		return err
@@ -120,11 +137,15 @@ func (s *Store) HasInProgress(ctx context.Context, appID string) (bool, error) {
 }
 
 func (s *Store) UpdateDeployment(ctx context.Context, d domain.Deployment) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE deployments SET build_id=$2, build_status=$3, image_uri=$4, scan_passed=$5,
-			rollout_status=$6, stack_event=$7, superseded=$8, finished_at=$9
+	findings, err := findingsJSON(d.ScanFindings)
+	if err != nil {
+		return err
+	}
+	_, err = s.pool.Exec(ctx, `
+		UPDATE deployments SET build_id=$2, build_status=$3, image_uri=$4, scan_passed=$5, scan_findings=$6,
+			rollout_status=$7, stack_event=$8, superseded=$9, finished_at=$10
 		WHERE id = $1`,
-		d.ID, d.BuildID, d.BuildStatus, d.ImageURI, d.ScanPassed, d.RolloutStatus, d.StackEvent, d.Superseded, d.FinishedAt)
+		d.ID, d.BuildID, d.BuildStatus, d.ImageURI, d.ScanPassed, findings, d.RolloutStatus, d.StackEvent, d.Superseded, d.FinishedAt)
 	return err
 }
 

@@ -65,14 +65,14 @@ src/
 | `/new` | Three-step wizard: pick a repository, configure (detection fills the form), confirm the read-back, create. |
 | `/apps/:name` | App header (name, address, status, labelled stepper while deploying) with tabs. |
 | `/apps/:name` | Overview: latest deployment, address and source, what is attached, recent activity. |
-| `/apps/:name/deployments` | Deployment timeline with build logs and rollback. |
+| `/apps/:name/deployments` | Deployment timeline with build logs and rollback. A build the security scan blocked shows each finding in plain words with the fix; admins can allow a vulnerability id from there and rebuild. |
 | `/apps/:name/logs` | Runtime logs with follow mode. |
 | `/apps/:name/metrics` | CPU, memory and requests with 5xx, per-bucket bars with deployment markers, 1h to 7d. Overview shows last-hour tiles. |
 | `/apps/:name/database` | Only with Postgres attached. Tables and Schema sub-tabs, a typed row grid, and a SQL console drawer (read only, or audited read-and-write). |
 | `/apps/:name/storage` | Only with storage attached. S3 browser: folders, drag-drop uploads with progress, downloads, bulk delete, details panel. |
 | `/apps/:name/settings` | Sectioned settings with a side index: general, build, sign-in, size, variables, add-ons, delete. Each section saves on its own. |
 | `/apps/:name/variables`, `/database` | Redirect into Settings (old tab URLs). |
-| `/admin` | Deployable repositories, people and roles, global activity. Admins only. |
+| `/admin` | Deployable repositories (with pending requests), allowed vulnerabilities, deploy notifications, people and roles, global activity. Admins only. |
 | anything else | Not found. |
 
 The API contract lives in `docs/API.md` at the repo root. If it changes,

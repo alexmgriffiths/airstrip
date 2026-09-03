@@ -143,6 +143,9 @@ type Deployment struct {
 	BuildStatus Phase
 	ImageURI    string // {registry}/{app}@sha256:... once pushed
 	ScanPassed  *bool  // Trivy gate; nil until the scan ran
+	// ScanFindings is what the gate reported, read back from the build log:
+	// every blocking finding, plus any an admin allowed. Empty for a clean scan.
+	ScanFindings []ScanFinding
 
 	// Rollout phase (CloudFormation / ECS)
 	RolloutStatus Phase
