@@ -146,6 +146,7 @@ export const api = {
   addAllow: (pattern: string, note: string) => request<AllowRule[]>('POST', '/api/v1/admin/allowlist', { pattern, note }),
   removeAllow: (pattern: string) => request<void>('DELETE', `/api/v1/admin/allowlist/${enc(pattern)}`),
   allowRequests: () => request<AllowRequest[]>('GET', '/api/v1/admin/allowlist/requests'),
+  dismissRequest: (repo: string) => request<void>('POST', '/api/v1/admin/allowlist/requests/dismiss', { repo }),
   scanAllowlist: () => request<ScanAllow[]>('GET', '/api/v1/admin/scan-allowlist'),
   addScanAllow: (id: string, note: string, where?: { appName: string; deployment: number }) =>
     request<ScanAllow[]>('POST', '/api/v1/admin/scan-allowlist', { id, note, ...(where ?? {}) }),

@@ -110,7 +110,7 @@ export const scanFindings: ScanFinding[] = [
     line: 3,
     allowed: false,
     advice:
-      'A aWS Access Key ID is checked into workspace/.env.production (line 3). Remove it from the repository, rotate it, and put the value under Settings → Variables instead; the app reads it as an environment variable.',
+      'An AWS Access Key ID is checked into workspace/.env.production (line 3). Remove it from the repository, rotate it, and put the value under Settings → Variables instead; the app reads it as an environment variable.',
   },
   {
     kind: 'vuln',

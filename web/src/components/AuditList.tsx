@@ -31,6 +31,7 @@ const named: Record<string, string> = {
   'allowlist.add': 'allowed a repository pattern',
   'allowlist.remove': 'removed a repository pattern',
   'allowlist.request': 'asked for a repository to be allowed',
+  'allowlist.dismiss': 'dismissed a repository request',
   'scan.allow': 'allowed a vulnerability id',
   'scan.unallow': 'stopped allowing a vulnerability id',
   'app.public': 'made the app public (no sign-in)',

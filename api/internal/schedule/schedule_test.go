@@ -40,3 +40,27 @@ func TestNormalizeRejects(t *testing.T) {
 		}
 	}
 }
+
+// The sentence forms the platform itself prints are accepted as input.
+func TestNormalizeTimeOfDayPhrases(t *testing.T) {
+	cases := map[string]string{
+		"every day at 02:00":         "cron(0 2 * * ? *)",
+		"every weekday at 06:30":     "cron(30 6 ? * MON-FRI *)",
+		"every weekday at 09:00 UTC": "cron(0 9 ? * MON-FRI *)",
+		"every monday at 9":          "cron(0 9 ? * MON *)",
+		"Every Weekend at 10:15":     "cron(15 10 ? * SUN,SAT *)",
+	}
+	for in, want := range cases {
+		n, err := Normalize(in)
+		if err != nil {
+			t.Errorf("%q: %v", in, err)
+			continue
+		}
+		if n.Expression != want {
+			t.Errorf("%q: got %q, want %q", in, n.Expression, want)
+		}
+	}
+	if _, err := Normalize("every day at 25:00"); err == nil {
+		t.Error("25:00 must be rejected")
+	}
+}

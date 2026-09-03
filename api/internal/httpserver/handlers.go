@@ -863,6 +863,22 @@ func (s *Server) handleAdminAllowRequests(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) handleAdminDismissRequest(w http.ResponseWriter, r *http.Request) {
+	actor, _ := auth.UserFrom(r.Context())
+	var b struct {
+		Repo string `json:"repo"`
+	}
+	if err := decode(w, r, &b); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.deploy.DismissRequest(r.Context(), actor, b.Repo); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // --- admin: scan allow list --------------------------------------------------
 
 type scanAllowJSON struct {

@@ -69,7 +69,7 @@ Editors autocomplete it from the schema at
 | `addons.database` | boolean | Postgres as `DATABASE_URL` (TLS required; the RDS certificate bundle is in the image and `NODE_EXTRA_CA_CERTS` points at it, so Node's `pg` verifies without any setting). |
 | `addons.redis` | boolean | Redis sidecar as `REDIS_URL`. |
 | `addons.storage` | `true` or `{ "retentionDays": 0 \| 30 \| 90 \| 365 }` | S3 bucket as `S3_BUCKET`; `true` means 90 days; 0 keeps forever. |
-| `schedule.runs` | `"every 15 minutes"`, a five-field cron line (UTC), `rate(...)`, `cron(...)` | Job apps. Shortest interval 5 minutes. |
+| `schedule.runs` | `"every 15 minutes"`, `"every day at 02:00"`, `"every weekday at 06:30"`, `"every monday at 09:00"`, a five-field cron line (UTC), `rate(...)`, `cron(...)` | Job apps. Times are UTC. Shortest interval 5 minutes. |
 | `schedule.timeoutMinutes` | 1–360 | Default 60. |
 | `jobs[]` | `{ name, runs, command, timeoutMinutes? }` | Web apps, up to 10. Names are lowercase, digits and dashes, up to 20 characters. |
 

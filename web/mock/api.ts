@@ -667,6 +667,12 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
     return send(res, 200, u)
   }
   if (p === '/api/v1/admin/audit') return send(res, 200, state.audit.slice(0, Number(url.searchParams.get('limit') ?? 200)))
+  if (p === '/api/v1/admin/allowlist/requests/dismiss' && m === 'POST') {
+    const b = await body(req)
+    state.allowRequests = state.allowRequests.filter((q) => q.repo !== String(b.repo ?? ''))
+    log(state.me.email, 'allowlist.dismiss', null, { repo: b.repo })
+    return send(res, 204)
+  }
   if (p === '/api/v1/admin/allowlist/requests' && m === 'GET')
     return send(res, 200, state.allowRequests.filter((q) => !state.allowlist.some((r) => matches(r.pattern, { fullName: q.repo, name: q.repo.split('/')[1] ?? q.repo } as Repo))))
   if (p === '/api/v1/admin/scan-allowlist' && m === 'GET') return send(res, 200, state.scanAllowlist)
@@ -708,6 +714,17 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
   if (p === '/api/v1/mock/reset' && m === 'POST') {
     state = seed()
     return send(res, 204)
+  }
+  // View the mock as a plain member who owns every sample app (for
+  // screenshots without admin-only chrome), or back as the admin.
+  const asm = p.match(/^\/api\/v1\/mock\/as\/(member|admin)$/)
+  if (asm && m === 'POST') {
+    state.me = clone(asm[1] === 'member' ? fx.member : fx.admin)
+    for (const a of state.apps) {
+      a.ownerId = state.me.id
+      a.ownerEmail = state.me.email
+    }
+    return send(res, 200, state.me)
   }
   return err(res, 404, 'Not found.')
 }

@@ -156,6 +156,7 @@ func (s *Server) routes() {
 	m.Handle("GET /api/v1/admin/audit", admin(s.handleAdminAudit))
 	m.Handle("GET /api/v1/admin/allowlist", admin(s.handleAdminAllowlist))
 	m.Handle("GET /api/v1/admin/allowlist/requests", admin(s.handleAdminAllowRequests))
+	m.Handle("POST /api/v1/admin/allowlist/requests/dismiss", admin(s.handleAdminDismissRequest))
 	m.Handle("GET /api/v1/admin/scan-allowlist", admin(s.handleAdminScanAllowlist))
 	m.Handle("POST /api/v1/admin/scan-allowlist", admin(s.handleAdminAddScanAllow))
 	m.Handle("DELETE /api/v1/admin/scan-allowlist/{id}", admin(s.handleAdminRemoveScanAllow))

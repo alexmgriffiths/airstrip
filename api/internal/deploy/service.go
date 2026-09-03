@@ -287,12 +287,34 @@ func (s *Service) RequestRepo(ctx context.Context, actor domain.User, repoID int
 	return nil
 }
 
+// DismissRequest closes a request without allowing the repository. A newer
+// request for the same repository shows up again.
+func (s *Service) DismissRequest(ctx context.Context, actor domain.User, repo string) error {
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		return errors.New("repository is empty")
+	}
+	s.audit(ctx, actor, "allowlist.dismiss", nil, map[string]any{"repo": repo})
+	return nil
+}
+
 // AllowRequests lists repositories people asked for in the last 30 days that
-// no rule matches yet. Adding a rule that covers one makes it disappear.
+// no rule matches yet and nobody dismissed since. Adding a rule that covers
+// one makes it disappear.
 func (s *Service) AllowRequests(ctx context.Context) ([]AllowRequest, error) {
 	events, err := s.store.ListAuditByAction(ctx, "allowlist.request", 200)
 	if err != nil {
 		return nil, err
+	}
+	dismissed, err := s.store.ListAuditByAction(ctx, "allowlist.dismiss", 200)
+	if err != nil {
+		return nil, err
+	}
+	lastDismiss := map[string]time.Time{}
+	for _, ev := range dismissed {
+		if repo, _ := ev.Detail["repo"].(string); repo != "" && ev.At.After(lastDismiss[repo]) {
+			lastDismiss[repo] = ev.At
+		}
 	}
 	rules, err := s.store.ListAllowlist(ctx)
 	if err != nil {
@@ -306,7 +328,7 @@ func (s *Service) AllowRequests(ctx context.Context) ([]AllowRequest, error) {
 			continue
 		}
 		repo, _ := ev.Detail["repo"].(string)
-		if repo == "" || domain.RepoAllowed(repo, rules) {
+		if repo == "" || domain.RepoAllowed(repo, rules) || !ev.At.After(lastDismiss[repo]) {
 			continue
 		}
 		if r, ok := byRepo[repo]; ok {

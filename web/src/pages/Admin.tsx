@@ -233,9 +233,25 @@ function Allowlist() {
                 </span>
                 {q.note && <div className="small dim">“{q.note}”</div>}
               </span>
-              <Button size="sm" variant="secondary" disabled={busy} onClick={() => void add(q.repo, q.note ? `Asked by ${q.by}: ${q.note}` : `Asked by ${q.by}`)}>
-                Allow {q.repo.split('/')[1] ?? q.repo}
-              </Button>
+              <span className="row" style={{ gap: 6 }}>
+                <Button size="sm" variant="secondary" disabled={busy} onClick={() => void add(q.repo, q.note ? `Asked by ${q.by}: ${q.note}` : `Asked by ${q.by}`)}>
+                  Allow {q.repo.split('/')[1] ?? q.repo}
+                </Button>
+                <ConfirmButton
+                  label="Dismiss"
+                  variant="ghost"
+                  question="Dismiss without allowing? A new request for it will show again."
+                  onConfirm={async () => {
+                    try {
+                      await api.dismissRequest(q.repo)
+                      toast.notify(`Dismissed the request for ${q.repo}.`)
+                      await requests.reload()
+                    } catch (err) {
+                      toast.fail(err instanceof ApiError ? err.message : 'Could not dismiss it.')
+                    }
+                  }}
+                />
+              </span>
             </div>
           ))}
         </CardBody>

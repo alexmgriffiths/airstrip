@@ -71,7 +71,7 @@ func TestAdvicePerEcosystem(t *testing.T) {
 		"CVE-2023-44270":      {"npm install postcss@8.4.31", `"overrides": { "postcss": "^8.4.31" }`},
 		"GHSA-xxxx-yyyy-zzzz": {"npm install next@15.2.3"},
 		"CVE-2026-1111":       {"Allowed by an admin", "3.0.13-0ubuntu3.5"},
-		"aws-access-key-id":   {"workspace/.env (line 3)", "Settings → Variables", "aWS Access Key ID"},
+		"aws-access-key-id":   {"workspace/.env (line 3)", "Settings → Variables", "An AWS Access Key ID is checked into"},
 	}
 	for id, wants := range cases {
 		got := Advice(byID[id])

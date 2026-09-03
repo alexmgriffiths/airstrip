@@ -1,6 +1,7 @@
 // Package schedule turns what a person types into an EventBridge Scheduler
-// expression, and back into a sentence. It accepts the three shapes people
-// reach for: plain "every 15 minutes", a five-field crontab line, or a
+// expression, and back into a sentence. It accepts the shapes people reach
+// for: plain "every 15 minutes", "every day at 02:00", "every weekday at
+// 06:30", "every monday at 09:00", a five-field crontab line, or a
 // ready-made rate(...) / cron(...) expression.
 package schedule
 
@@ -25,6 +26,8 @@ var (
 	rateRe  = regexp.MustCompile(`^rate\(\s*(\d+)\s+(minute|minutes|hour|hours|day|days)\s*\)$`)
 	everyRe = regexp.MustCompile(`^every\s+(\d+)?\s*(minute|minutes|hour|hours|day|days)$`)
 	cronRe  = regexp.MustCompile(`^cron\((.+)\)$`)
+	// "every day at 02:00", "every weekday at 6:30 utc", "every monday at 9".
+	atRe    = regexp.MustCompile(`^every\s+(day|weekday|weekdays|weekend|weekends|sun|mon|tue|wed|thu|fri|sat|sunday|monday|tuesday|wednesday|thursday|friday|saturday)\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(?:utc)?$`)
 	fieldRe = regexp.MustCompile(`^[0-9A-Za-z*?,\-/#L W]+$`)
 )
 
@@ -46,6 +49,31 @@ func Normalize(in string) (Normalized, error) {
 		}
 		return rate(n, m[2])
 	}
+	if m := atRe.FindStringSubmatch(s); m != nil {
+		hour, _ := strconv.Atoi(m[2])
+		minute := 0
+		if m[3] != "" {
+			minute, _ = strconv.Atoi(m[3])
+		}
+		if hour > 23 || minute > 59 {
+			return Normalized{}, fmt.Errorf("%w: the time must be between 00:00 and 23:59 (UTC)", ErrInvalid)
+		}
+		dow := "*"
+		switch d := m[1]; d {
+		case "day":
+		case "weekday", "weekdays":
+			dow = "1-5"
+		case "weekend", "weekends":
+			dow = "0,6"
+		default:
+			for i, name := range dayNames {
+				if strings.HasPrefix(d, strings.ToLower(name)) {
+					dow = strconv.Itoa(i)
+				}
+			}
+		}
+		return fromCrontab([]string{strconv.Itoa(minute), strconv.Itoa(hour), "*", "*", dow})
+	}
 	if m := cronRe.FindStringSubmatch(s); m != nil {
 		fields := strings.Fields(m[1])
 		if len(fields) != 6 {
@@ -57,7 +85,7 @@ func Normalize(in string) (Normalized, error) {
 	if len(fields) == 5 {
 		return fromCrontab(fields)
 	}
-	return Normalized{}, fmt.Errorf("%w: use \"every 15 minutes\", a five-field cron line like \"0 9 * * 1-5\", or rate(...) / cron(...)", ErrInvalid)
+	return Normalized{}, fmt.Errorf("%w: use \"every 15 minutes\", \"every day at 02:00\", \"every weekday at 09:00\", a five-field cron line like \"0 9 * * 1-5\", or rate(...) / cron(...)", ErrInvalid)
 }
 
 func rate(nStr, unit string) (Normalized, error) {

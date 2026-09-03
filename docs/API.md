@@ -228,7 +228,7 @@ its time limit.
 ```ts
 type CronJob = {
   name: string;              // lowercase, digits, dashes, up to 20 chars; unique per app
-  schedule: string;          // as typed: "every 15 minutes", "0 9 * * 1-5", rate(...) or cron(...)
+  schedule: string;          // as typed: "every 15 minutes", "every weekday at 09:00", "0 9 * * 1-5", rate(...) or cron(...)
   scheduleExpression: string;// EventBridge form, e.g. "cron(0 9 ? * MON-FRI *)"
   scheduleText: string;      // "every weekday at 09:00 UTC"
   command: string;           // run with sh -c in buildpack images; split into argv for Dockerfile images
@@ -361,11 +361,18 @@ type AuditEvent = {
 | GET | `/api/v1/admin/allowlist` | **admin**. `AllowRule[]`. |
 | POST | `/api/v1/admin/allowlist` | **admin**. `{ "pattern": "sandbox-*", "note": "..." }` → `AllowRule[]`. Upserts. |
 | DELETE | `/api/v1/admin/allowlist/{pattern}` | **admin**. `204`. |
+| GET | `/api/v1/admin/allowlist/requests` | **admin**. `AllowRequest[]`: repositories people asked for in the last 30 days that no rule matches yet and nobody dismissed since, one per repository, newest first. |
+| GET | `/api/v1/admin/scan-allowlist` | **admin**. `ScanAllow[]`. |
+| POST | `/api/v1/admin/scan-allowlist` | **admin**. `{ "id": "CVE-2023-44270", "note": "why", "appName"?: string, "deployment"?: number }` → `ScanAllow[]`. Upserts; ids normalised. Audited as `scan.allow`. |
+| DELETE | `/api/v1/admin/scan-allowlist/{id}` | **admin**. `204`. Audited as `scan.unallow`. |
+| POST | `/api/v1/admin/allowlist/requests/dismiss` | **admin**. `{ "repo": "org/name" }` closes the request without allowing it → `204`. Audited as `allowlist.dismiss`; a newer request for the same repository shows again. |
 
 ```ts
 // Shell-style glob matched case-insensitively against the repo name
 // ("sandbox-*"), or against "org/name" when the pattern contains a slash.
 type AllowRule = { pattern: string; note: string; addedBy: string; addedAt: string };
+type AllowRequest = { repo: string; by: string; note: string; at: string; count: number };
+type ScanAllow = { id: string; note: string; addedBy: string; addedAt: string };
 type AllowRequest = { repo: string; by: string; note: string; at: string; count: number };
 // A vulnerability id that no longer blocks builds, on any app.
 type ScanAllow = { id: string; note: string; addedBy: string; addedAt: string };

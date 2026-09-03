@@ -135,7 +135,7 @@ func Advice(f domain.ScanFinding) string {
 		if f.Line > 0 {
 			where = fmt.Sprintf("%s (line %d)", f.Path, f.Line)
 		}
-		return fmt.Sprintf("A %s is checked into %s. Remove it from the repository, rotate it, and put the value under Settings → Variables instead; the app reads it as an environment variable.", lower(f.Title, "secret"), where)
+		return fmt.Sprintf("%s is checked into %s. Remove it from the repository, rotate it, and put the value under Settings → Variables instead; the app reads it as an environment variable.", withArticle(f.Title, "A secret"), where)
 	}
 	fix := pickFix(f.Installed, f.Fixed)
 	pkg := f.Package
@@ -209,12 +209,17 @@ func orLater(fix string) string {
 	return fix + " or later"
 }
 
-func lower(s, fallback string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
+// withArticle prefixes a scanner's title ("AWS Access Key ID") with "A" or
+// "An", leaving its capitalisation alone.
+func withArticle(title, fallback string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
 		return fallback
 	}
-	return strings.ToLower(s[:1]) + s[1:]
+	if strings.ContainsRune("AEIOUaeiou", rune(title[0])) {
+		return "An " + title
+	}
+	return "A " + title
 }
 
 func countOf(n int, noun string) string {

@@ -1271,6 +1271,20 @@ func TestRequestRepoRecordsAndListsUntilAllowed(t *testing.T) {
 	if err != nil || len(reqs) != 1 || reqs[0].Repo != "fufild/demo" || reqs[0].Count != 2 || reqs[0].By != adminActor.Email {
 		t.Fatalf("requests: %v %+v", err, reqs)
 	}
+	// Dismissing hides it; a newer request brings it back.
+	if err := h.svc.DismissRequest(ctx, adminActor, "fufild/demo"); err != nil {
+		t.Fatal(err)
+	}
+	if reqs, _ := h.svc.AllowRequests(ctx); len(reqs) != 0 {
+		t.Fatalf("a dismissed request drops off the list: %+v", reqs)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := h.svc.RequestRepo(ctx, actor, 7, "again"); err != nil {
+		t.Fatal(err)
+	}
+	if reqs, _ := h.svc.AllowRequests(ctx); len(reqs) != 1 || reqs[0].Count != 1 || reqs[0].Note != "again" {
+		t.Fatalf("a request after the dismissal shows again: %+v", reqs)
+	}
 	h.store.mu.Lock()
 	h.store.allow = []domain.AllowRule{{Pattern: "fufild/demo"}}
 	h.store.mu.Unlock()
