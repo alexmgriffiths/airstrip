@@ -336,7 +336,20 @@ func (s *Service) spec(app domain.App, imageURI string, keys []string, jobs []do
 		RulePriority:        app.RulePriority,
 		SSMParamPrefix:      s.paramPrefix(app),
 		SecretKeys:          keys,
+		CABundlePath:        caBundlePath(app),
 	}
+}
+
+// rdsBundleInImage is where the buildspec puts the RDS certificate bundle
+// for buildpack and static builds (the app directory becomes /workspace).
+// A Dockerfile decides its own layout, so those apps get nothing here.
+const rdsBundleInImage = "/workspace/.runway/rds-global-bundle.pem"
+
+func caBundlePath(app domain.App) string {
+	if !app.HasDatabase || app.Builder == domain.BuilderDockerfile {
+		return ""
+	}
+	return rdsBundleInImage
 }
 
 func (s *Service) startRollout(ctx context.Context, app domain.App, d domain.Deployment) error {

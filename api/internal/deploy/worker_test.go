@@ -1602,3 +1602,27 @@ func TestCancelBuildAndRollouts(t *testing.T) {
 		t.Fatalf("cancel update: %v %+v cancelled=%v deleted=%v", err, d3, h3.stacks.cancelled, h3.stacks.deleted)
 	}
 }
+
+// An app with a database is handed the RDS certificate bundle so Node's pg
+// verifies the connection; a Dockerfile app is not, since its layout is its own.
+func TestDatabaseAppsGetTheCABundle(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	app := h.createApp(t, true)
+	h.images.digest = "sha256:x"
+	h.svc.tick(ctx)
+	h.svc.tick(ctx)
+	if tmpl := h.stacks.templates[0]; !strings.Contains(tmpl, "NODE_EXTRA_CA_CERTS") || !strings.Contains(tmpl, rdsBundleInImage) {
+		t.Fatal("buildpack app with a database should get NODE_EXTRA_CA_CERTS")
+	}
+	docker := app
+	docker.Builder = domain.BuilderDockerfile
+	if caBundlePath(docker) != "" {
+		t.Fatal("dockerfile apps decide their own layout")
+	}
+	none := app
+	none.HasDatabase = false
+	if caBundlePath(none) != "" {
+		t.Fatal("no database, no bundle")
+	}
+}

@@ -66,7 +66,7 @@ Editors autocomplete it from the schema at
 | `deploy.memoryMb` | 512, 1024, 2048 | |
 | `deploy.replicas` | 0, 1, 2 | Web apps. |
 | `deploy.requireSignIn` | boolean | Web apps. Sign-in is on for every app; `true` turns it back on, `false` is ignored (making an app public is an admin action). |
-| `addons.database` | boolean | Postgres as `DATABASE_URL`. |
+| `addons.database` | boolean | Postgres as `DATABASE_URL` (TLS required; the RDS certificate bundle is in the image and `NODE_EXTRA_CA_CERTS` points at it, so Node's `pg` verifies without any setting). |
 | `addons.redis` | boolean | Redis sidecar as `REDIS_URL`. |
 | `addons.storage` | `true` or `{ "retentionDays": 0 \| 30 \| 90 \| 365 }` | S3 bucket as `S3_BUCKET`; `true` means 90 days; 0 keeps forever. |
 | `schedule.runs` | `"every 15 minutes"`, a five-field cron line (UTC), `rate(...)`, `cron(...)` | Job apps. Shortest interval 5 minutes. |

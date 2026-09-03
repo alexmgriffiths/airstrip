@@ -236,3 +236,21 @@ func TestWriteForLint(t *testing.T) {
 		}
 	}
 }
+
+func TestCABundleEnv(t *testing.T) {
+	sp := spec()
+	sp.CABundlePath = "/workspace/.runway/rds-global-bundle.pem"
+	out, err := Render(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"NODE_EXTRA_CA_CERTS"`, `"PGSSLROOTCERT"`, `/workspace/.runway/rds-global-bundle.pem`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("template should carry %s", want)
+		}
+	}
+	plain, _ := Render(spec())
+	if strings.Contains(plain, "NODE_EXTRA_CA_CERTS") {
+		t.Error("no bundle path, no env var")
+	}
+}

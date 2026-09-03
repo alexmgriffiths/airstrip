@@ -62,6 +62,10 @@ type Spec struct {
 	// Headless: a job app. No target group, no listener rule, no running
 	// task; the stack exists to hold the task definition the schedules use.
 	Headless bool
+	// CABundlePath is where the build put the RDS certificate bundle inside
+	// the image, so TLS to the shared Postgres verifies instead of failing
+	// (Node's pg checks the chain; nothing else does). "" leaves it out.
+	CABundlePath string
 }
 
 // Job is one scheduled command.
@@ -108,6 +112,14 @@ func Render(s Spec) (string, error) {
 	}
 	if s.HasCache {
 		env = append(env, map[string]string{"Name": "REDIS_URL", "Value": "redis://localhost:6379"})
+	}
+	if s.CABundlePath != "" {
+		env = append(env,
+			// Node adds these to its trust store; libpq-based drivers read
+			// PGSSLROOTCERT when asked to verify.
+			map[string]string{"Name": "NODE_EXTRA_CA_CERTS", "Value": s.CABundlePath},
+			map[string]string{"Name": "PGSSLROOTCERT", "Value": s.CABundlePath},
+		)
 	}
 	bucket := BucketName(s.Platform, s.AppName, s.AccountID)
 	if s.HasStorage {

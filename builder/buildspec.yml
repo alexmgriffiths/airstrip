@@ -67,6 +67,15 @@ phases:
         export IMAGE_TAG="${IMAGE_REPO}:${COMMIT_SHA}"
         echo "context=${CONTEXT} image=${IMAGE_TAG} builder=${BUILDER}"
 
+        # The RDS certificate bundle rides along in the app directory, so an
+        # app with a database can verify TLS to the shared Postgres (Node's
+        # pg checks the chain and has no RDS root by default). The task
+        # definition points NODE_EXTRA_CA_CERTS at it. Public certificates,
+        # fetched over TLS from AWS's trust store.
+        mkdir -p "${CONTEXT}/.runway"
+        curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o "${CONTEXT}/.runway/rds-global-bundle.pem"
+        grep -c "BEGIN CERTIFICATE" "${CONTEXT}/.runway/rds-global-bundle.pem" | sed 's/^/rds ca certificates: /'
+
   build:
     commands:
       - |
