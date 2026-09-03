@@ -5,7 +5,8 @@ import { useSession } from '../components/Session'
 import { usePoll } from '../lib/usePoll'
 import { AppCard } from '../ui/AppCard/AppCard'
 import { Button } from '../ui/Button/Button'
-import { EmptyState, ErrorNote, Loading } from '../ui/Feedback/Feedback'
+import { EmptyState, ErrorNote } from '../ui/Feedback/Feedback'
+import { SkeletonCards } from '../ui/Skeleton/Skeleton'
 import { isInProgress } from '../ui/Status/Status'
 import './Apps.css'
 
@@ -33,19 +34,36 @@ export function Apps() {
       </div>
 
       {error && <ErrorNote>{error}</ErrorNote>}
-      {loading && !apps && <Loading>Loading apps</Loading>}
+      {loading && !apps && <SkeletonCards />}
 
       {apps && apps.length === 0 && (
-        <EmptyState
-          title="No apps yet"
-          body="Connect a GitHub repository and Runway builds it, hosts it, and gives it an address. No AWS, no tickets."
-          action={{ to: '/new', label: 'Create your first app' }}
-        />
+        <div className="stack stack--lg">
+          <EmptyState
+            title="No apps yet"
+            body="Connect a GitHub repository and Runway builds it, hosts it, and gives it an address. No AWS, no tickets."
+            action={{ to: '/new', label: 'Create your first app' }}
+          />
+          <div className="board board--preview" aria-hidden="true">
+            <AppCard app={previewApp(me.email)} />
+          </div>
+        </div>
       )}
 
       {apps && apps.length > 0 && <AppsBoard apps={apps} showOwner={me.role === 'admin'} />}
     </div>
   )
+}
+
+/** A ghost card for the empty board, so the first thing people see is what they will get. */
+function previewApp(owner: string): App {
+  const now = new Date().toISOString()
+  return {
+    id: 'preview', name: 'your-app', url: 'https://your-app.sandbox.fufild.com', ownerId: '', ownerEmail: owner, repoId: 0, repoFullName: 'fufild/your-app',
+    defaultBranch: 'main', rootDir: '', framework: 'next', builder: 'buildpacks', buildCommand: 'npm run build', startCommand: 'npm start', outputDir: '', port: 8080,
+    healthPath: '/', cpu: 256, memoryMb: 512, replicas: 1, hasDatabase: false, hasCache: false, requireAuth: false, hasStorage: false, storageRetentionDays: 0, notify: true,
+    status: 'active', createdAt: now, updatedAt: now,
+    latestDeployment: { id: 'p', appId: 'preview', number: 1, commitSha: '0000000', commitMessage: 'Your first commit', trigger: 'push', triggeredBy: 'github', status: 'live', buildStatus: 'succeeded', rolloutStatus: 'succeeded', imageUri: 'x', scanPassed: true, stackEvent: '', startedAt: now, finishedAt: now },
+  }
 }
 
 /** The card grid. Owner shown for admins, who see everyone's apps. */

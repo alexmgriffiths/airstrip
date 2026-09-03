@@ -4,7 +4,8 @@ import { api, ApiError } from '../api/client'
 import type { App } from '../api/types'
 import { AppHeader } from '../components/AppHeader'
 import { usePoll } from '../lib/usePoll'
-import { EmptyState, ErrorNote, Loading } from '../ui/Feedback/Feedback'
+import { EmptyState, ErrorNote } from '../ui/Feedback/Feedback'
+import { SkeletonAppHeader, SkeletonTable } from '../ui/Skeleton/Skeleton'
 import { isInProgress } from '../ui/Status/Status'
 import { Tabs } from '../ui/Tabs/Tabs'
 import { useToast } from '../ui/Toast/Toast'
@@ -14,6 +15,8 @@ export type AppContext = {
   reloadApp: () => Promise<void>
   /** Number of the deployment most recently started from this page, so the timeline can open it. */
   lastStarted: number | null
+  deployNow: () => void
+  deploying: boolean
 }
 
 export function useApp(): AppContext {
@@ -64,9 +67,14 @@ export function AppDetail() {
   }
   if (!app) {
     return (
-      <div className="page">
-        <Loading>Loading {name}</Loading>
-      </div>
+      <>
+        <div className="apphead">
+          <SkeletonAppHeader />
+        </div>
+        <div className="page">
+          <SkeletonTable rows={4} />
+        </div>
+      </>
     )
   }
 
@@ -89,7 +97,7 @@ export function AppDetail() {
         ]}
       />
       <div className="page">
-        <Outlet context={{ app, reloadApp, lastStarted } satisfies AppContext} />
+        <Outlet context={{ app, reloadApp, lastStarted, deployNow: () => void deployNow(), deploying } satisfies AppContext} />
       </div>
     </>
   )

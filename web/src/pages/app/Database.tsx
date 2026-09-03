@@ -10,7 +10,8 @@ import { Card, CardHeader } from '../../ui/Card/Card'
 import { Chip } from '../../ui/Chip/Chip'
 import { DataGrid, type GridSort } from '../../ui/DataGrid/DataGrid'
 import { Drawer, DrawerSpacer } from '../../ui/Drawer/Drawer'
-import { EmptyState, ErrorNote, Loading } from '../../ui/Feedback/Feedback'
+import { EmptyState, ErrorNote } from '../../ui/Feedback/Feedback'
+import { SkeletonTable } from '../../ui/Skeleton/Skeleton'
 import { Select } from '../../ui/Form/Input'
 import { Table } from '../../ui/Table/Table'
 import { Tabs } from '../../ui/Tabs/Tabs'
@@ -59,7 +60,7 @@ export function Database() {
   if (tables.error && !tables.data) {
     return <ErrorNote actions={<Button size="sm" onClick={() => void tables.reload()}>Retry</Button>}>{tables.error}</ErrorNote>
   }
-  if (!tables.data) return <Loading>Connecting to the database</Loading>
+  if (!tables.data) return <SkeletonTable rows={6} cols={5} />
 
   const showResult = result !== null && result.columns.length > 0
 
@@ -163,9 +164,9 @@ export function DatabaseTables() {
       </div>
 
       {page.error && <ErrorNote>{page.error}</ErrorNote>}
-      {page.loading && !page.data && <Loading>Loading rows</Loading>}
+      {page.loading && !page.data && <SkeletonTable rows={8} cols={5} />}
       {page.data && (
-        <>
+        <div className={`stack${page.refreshing ? ' is-stale' : ''}`}>
           <DataGrid
             columns={page.data.table.columns}
             rows={page.data.result.rows}
@@ -190,7 +191,7 @@ export function DatabaseTables() {
               </Button>
             </span>
           </div>
-        </>
+        </div>
       )}
     </div>
   )

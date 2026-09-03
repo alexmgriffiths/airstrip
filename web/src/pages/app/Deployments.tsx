@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError } from '../../api/client'
 import { BuildLog } from '../../components/BuildLog'
+import { Button } from '../../ui/Button/Button'
 import { DeploymentTimeline } from '../../components/DeploymentTimeline'
 import { usePoll } from '../../lib/usePoll'
-import { EmptyState, ErrorNote, Loading } from '../../ui/Feedback/Feedback'
+import { EmptyState, ErrorNote } from '../../ui/Feedback/Feedback'
+import { SkeletonTable } from '../../ui/Skeleton/Skeleton'
 import { isInProgress } from '../../ui/Status/Status'
 import { useToast } from '../../ui/Toast/Toast'
 import { useApp } from '../AppDetail'
 
 export function Deployments() {
-  const { app, reloadApp, lastStarted } = useApp()
+  const { app, reloadApp, lastStarted, deployNow, deploying } = useApp()
   const toast = useToast()
   const [open, setOpen] = useState<number | null>(null)
 
@@ -47,9 +49,18 @@ export function Deployments() {
       </p>
 
       {error && <ErrorNote>{error}</ErrorNote>}
-      {loading && !data && <Loading>Loading deployments</Loading>}
+      {loading && !data && <SkeletonTable rows={5} cols={4} />}
       {data && data.length === 0 && (
-        <EmptyState compact title="Nothing deployed yet" body={`Push to ${app.defaultBranch} or press Deploy now.`} />
+        <EmptyState
+          compact
+          title="Nothing deployed yet"
+          body={`Push to ${app.defaultBranch}, or deploy its current head right now.`}
+          action={
+            <Button variant="primary" onClick={deployNow} loading={deploying} disabled={app.status === 'deleting'}>
+              Deploy now
+            </Button>
+          }
+        />
       )}
 
       {data && data.length > 0 && (

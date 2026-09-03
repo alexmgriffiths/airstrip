@@ -47,7 +47,6 @@ export function Storage() {
   )
 
   useEffect(() => {
-    setListing(null)
     setChecked(new Set())
     setSelectedKey(null)
     void load()

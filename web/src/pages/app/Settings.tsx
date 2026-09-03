@@ -139,6 +139,7 @@ export function Settings() {
               await reloadApp()
             } catch (e) {
               fail(e, 'Could not change notifications.')
+              throw e
             }
           }}
         />

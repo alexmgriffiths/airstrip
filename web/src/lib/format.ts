@@ -23,3 +23,9 @@ export function baseName(key: string): string {
   const k = key.endsWith('/') ? key.slice(0, -1) : key
   return k.slice(k.lastIndexOf('/') + 1)
 }
+
+/** Percentages: one decimal while small, whole numbers once they matter. "0.1%" not "0%". */
+export function pct(v: number): string {
+  if (!Number.isFinite(v)) return ''
+  return v < 10 ? v.toFixed(1) : String(Math.round(v))
+}

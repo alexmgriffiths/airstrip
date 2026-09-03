@@ -8,6 +8,7 @@ import { Button } from '../../ui/Button/Button'
 import { Chip } from '../../ui/Chip/Chip'
 import { EmptyState, ErrorNote, Loading } from '../../ui/Feedback/Feedback'
 import { Input } from '../../ui/Form/Input'
+import { SkeletonTable } from '../../ui/Skeleton/Skeleton'
 import './ObjectBrowser.css'
 
 export type Upload = { id: string; key: string; size: number; progress: number; status: 'uploading' | 'done' | 'error'; error?: string }
@@ -189,12 +190,12 @@ export function ObjectBrowser(p: ObjectBrowserProps) {
           onDrop={onDrop}
         >
           {p.error && <ErrorNote>{p.error}</ErrorNote>}
-          {p.loading && p.objects.length === 0 && p.prefixes.length === 0 && !p.error && <Loading>Listing objects</Loading>}
+          {p.loading && p.objects.length === 0 && p.prefixes.length === 0 && !p.error && <SkeletonTable rows={5} cols={3} />}
           {!p.loading && !p.error && p.objects.length === 0 && p.prefixes.length === 0 && p.uploads.length === 0 && (
             <EmptyState compact title={p.prefix ? 'This folder is empty' : 'Nothing stored yet'} body="Drop files here or press Upload. The app writes here too, through S3_BUCKET." />
           )}
           {(p.prefixes.length > 0 || visible.length > 0 || p.uploads.length > 0) && (
-            <table className="ob__table">
+            <table className={`ob__table${p.loading ? ' is-stale' : ''}`}>
               <thead>
                 <tr>
                   <th className="ob__check">

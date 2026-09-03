@@ -10,3 +10,10 @@
 .board .appcard {
   flex: 1;
 }
+
+.board--preview {
+  max-width: 340px;
+  opacity: 0.55;
+  pointer-events: none;
+  filter: grayscale(0.6);
+}

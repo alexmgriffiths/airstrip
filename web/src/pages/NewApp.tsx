@@ -11,6 +11,7 @@ import { Button } from '../ui/Button/Button'
 import { Card, CardBody, CardFooter, CardHeader } from '../ui/Card/Card'
 import { Chip } from '../ui/Chip/Chip'
 import { ErrorNote, Loading, Notice } from '../ui/Feedback/Feedback'
+import { SkeletonTable } from '../ui/Skeleton/Skeleton'
 import { BranchLink, CommitLink, RepoLink } from '../ui/GitHubLink/GitHubLink'
 import { Field } from '../ui/Form/Field'
 import { Input, Select } from '../ui/Form/Input'
@@ -204,7 +205,7 @@ function PickRepo({ onPick, installUrl, org }: { onPick: (r: Repo) => void; inst
           {error}
         </ErrorNote>
       )}
-      {loading && !data && <Loading>Listing repositories</Loading>}
+      {loading && !data && <SkeletonTable rows={5} cols={2} />}
       {data && data.length === 0 && (
         <Notice
           tone="accent"

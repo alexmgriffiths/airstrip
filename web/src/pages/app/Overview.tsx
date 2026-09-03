@@ -9,7 +9,8 @@ import { Button } from '../../ui/Button/Button'
 import { Card, CardBody, CardHeader } from '../../ui/Card/Card'
 import { Chip } from '../../ui/Chip/Chip'
 import { DeployStepper } from '../../ui/DeployStepper/DeployStepper'
-import { ErrorNote, Loading } from '../../ui/Feedback/Feedback'
+import { ErrorNote } from '../../ui/Feedback/Feedback'
+import { SkeletonTable } from '../../ui/Skeleton/Skeleton'
 import { BranchLink, CommitLink, RepoLink } from '../../ui/GitHubLink/GitHubLink'
 import { isInProgress, Status } from '../../ui/Status/Status'
 import { KeyValue } from '../../ui/Table/Table'
@@ -141,7 +142,7 @@ export function OverviewBody({
         <CardHeader title="Recent activity" description="What happened to this app, newest first." />
         <CardBody>
           {auditError && <ErrorNote>{auditError}</ErrorNote>}
-          {auditLoading && !audit && <Loading>Loading activity</Loading>}
+          {auditLoading && !audit && <SkeletonTable rows={4} cols={2} />}
           {audit && audit.length === 0 && <p className="dim small">Nothing yet.</p>}
           {audit && audit.length > 0 && <AuditList events={audit.slice(0, 8)} withinApp />}
           {audit && audit.length > 8 && (

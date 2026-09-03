@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import { api } from '../../api/client'
 import type { MetricRangeName, MetricsResult } from '../../api/types'
+import { pct } from '../../lib/format'
 import { usePoll } from '../../lib/usePoll'
 import { BarChart } from '../../ui/BarChart/BarChart'
 import { LineChart } from '../../ui/LineChart/LineChart'
 import { Card, CardBody, CardHeader } from '../../ui/Card/Card'
-import { ErrorNote, Loading } from '../../ui/Feedback/Feedback'
+import { ErrorNote } from '../../ui/Feedback/Feedback'
+import { SkeletonChart } from '../../ui/Skeleton/Skeleton'
 import { SegmentedControl } from '../../ui/SegmentedControl/SegmentedControl'
 import { useApp } from '../AppDetail'
 
@@ -27,8 +29,23 @@ export function Metrics() {
         <span className="small dim">{m.data ? `${m.data.periodSeconds / 60}-minute buckets · refreshes every minute` : ''}</span>
       </div>
       {m.error && <ErrorNote>{m.error}</ErrorNote>}
-      {m.loading && !m.data && <Loading>Reading CloudWatch</Loading>}
-      {m.data && <MetricsCharts metrics={m.data} cpu={app.cpu} memoryMb={app.memoryMb} />}
+      {m.loading && !m.data && (
+        <div className="stack stack--lg">
+          {['CPU', 'Memory', 'Requests'].map((t) => (
+            <Card key={t}>
+              <CardHeader title={t} />
+              <CardBody>
+                <SkeletonChart />
+              </CardBody>
+            </Card>
+          ))}
+        </div>
+      )}
+      {m.data && (
+        <div className={m.refreshing ? 'is-stale' : undefined}>
+          <MetricsCharts metrics={m.data} cpu={app.cpu} memoryMb={app.memoryMb} />
+        </div>
+      )}
     </div>
   )
 }
@@ -48,15 +65,15 @@ export function MetricsCharts({ metrics, cpu, memoryMb }: { metrics: MetricsResu
     <div className="stack stack--lg">
       {empty && <ErrorNote>No data points in this window. Metrics appear a few minutes after the first deployment goes live.</ErrorNote>}
       <Card>
-        <CardHeader title="CPU" description={`Percent of ${cpuLabel[cpu] ?? cpu}, averaged per bucket.`} actions={c && <span className="small dim">avg {Math.round(c.avg)}% · max {Math.round(c.max)}%</span>} />
+        <CardHeader title="CPU" description={`Percent of ${cpuLabel[cpu] ?? cpu}, averaged per bucket.`} actions={c && <span className="small dim">avg {pct(c.avg)}% · max {pct(c.max)}%</span>} />
         <CardBody>
-          <LineChart points={s.cpu} markers={metrics.deployments} max={100} unit="%" />
+          <LineChart points={s.cpu} markers={metrics.deployments} max={100} unit="%" format={pct} />
         </CardBody>
       </Card>
       <Card>
         <CardHeader title="Memory" description={`Percent of ${memoryMb} MB, averaged per bucket.`} actions={mem && <span className="small dim">avg {Math.round((mem.avg / 100) * memoryMb)} MB · max {Math.round((mem.max / 100) * memoryMb)} MB</span>} />
         <CardBody>
-          <LineChart points={s.memory} markers={metrics.deployments} max={100} unit="%" />
+          <LineChart points={s.memory} markers={metrics.deployments} max={100} unit="%" format={pct} />
         </CardBody>
       </Card>
       <Card>

@@ -1,0 +1,77 @@
+.sk {
+  display: inline-block;
+  background: linear-gradient(90deg, var(--surface-3) 0%, var(--line) 40%, var(--surface-3) 80%);
+  background-size: 200% 100%;
+  animation: sk-shimmer 1.4s ease-in-out infinite;
+  flex: none;
+}
+@keyframes sk-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sk {
+    animation: none;
+  }
+}
+.sk-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sk-table {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.sk-row {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+}
+.sk-row:last-child {
+  border-bottom: 0;
+}
+.sk-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 16px;
+}
+.sk-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.sk-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding-left: 34px;
+}
+.sk-head {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: var(--max);
+  margin: 0 auto;
+  padding: 24px var(--gutter) 18px;
+}
+/* content kept on screen while a newer version loads */
+.is-stale {
+  opacity: 0.55;
+  pointer-events: none;
+  transition: opacity 160ms;
+}

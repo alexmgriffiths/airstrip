@@ -12,8 +12,37 @@ function toneFor(action: string): StatusTone {
   return 'neutral'
 }
 
-/** "deployment.live" reads better as "deployment went live". */
+const named: Record<string, string> = {
+  'db.query': 'ran a query',
+  'db.write': 'ran a write query',
+  'storage.upload': 'uploaded a file',
+  'storage.download': 'downloaded a file',
+  'storage.delete': 'deleted files',
+  'storage.folder': 'created a folder',
+  'storage.enable': 'added storage',
+  'storage.disable': 'removed storage',
+  'storage.retention': 'changed storage retention',
+  'cache.enable': 'added Redis',
+  'cache.disable': 'removed Redis',
+  'cache.flush': 'flushed Redis',
+  'database.provision': 'added Postgres',
+  'notifications.slack': 'changed the Slack channel',
+  'notifications.app': 'changed deploy notifications',
+  'allowlist.add': 'allowed a repository pattern',
+  'allowlist.remove': 'removed a repository pattern',
+  'user.role': 'changed a role',
+  'app.create': 'created the app',
+  'app.update': 'changed settings',
+  'app.delete': 'deleted the app',
+  'env.set': 'set variables',
+  'env.delete': 'removed a variable',
+  'deployment.trigger': 'started a deployment',
+  'deployment.rollback': 'rolled back',
+}
+
+/** Action names read as sentences: "db.write" becomes "ran a write query". */
 export function describe(action: string): string {
+  if (named[action]) return named[action]
   const [noun, verb] = action.split('.')
   if (!verb) return action
   const verbs: Record<string, string> = {
@@ -53,7 +82,7 @@ export function AuditList({ events, withinApp }: { events: AuditEvent[]; withinA
             tone={toneFor(e.action)}
             title={
               <>
-                <span className="mono">{describe(e.action)}</span>
+                <span>{describe(e.action)}</span>
                 {e.appName && !withinApp && (
                   <>
                     {' '}

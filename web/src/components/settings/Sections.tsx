@@ -1,13 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { App, Builder, Cpu, EnvVar, Replicas, UpdateApp } from '../../api/types'
 import { dateTime, relativeTime } from '../../lib/time'
 import { ConfirmButton } from '../../ui/Actions/ConfirmButton'
 import { Button } from '../../ui/Button/Button'
 import { Chip } from '../../ui/Chip/Chip'
-import { ErrorNote, Loading, Notice } from '../../ui/Feedback/Feedback'
+import { ErrorNote, Notice } from '../../ui/Feedback/Feedback'
 import { Field } from '../../ui/Form/Field'
 import { Input, Select, Textarea } from '../../ui/Form/Input'
 import { Switch } from '../../ui/Form/Switch'
+import { SkeletonTable } from '../../ui/Skeleton/Skeleton'
 import { Table } from '../../ui/Table/Table'
 import { SettingsCard, useSectionForm } from './SettingsCard'
 
@@ -329,7 +330,7 @@ export function VariablesSection({
       )}
 
       {error && <ErrorNote>{error}</ErrorNote>}
-      {loading && !vars && <Loading>Loading variables</Loading>}
+      {loading && !vars && <SkeletonTable rows={3} cols={2} />}
       {vars && vars.length === 0 && <p className="dim small">No variables yet.</p>}
       {vars && vars.length > 0 && (
         <div style={{ margin: '0 -18px -18px', borderTop: '1px solid var(--line)' }}>
@@ -365,6 +366,8 @@ export function VariablesSection({
 
 export function NotificationsSection({ app, configured, onChange }: { app: App; configured: boolean; onChange: (on: boolean) => Promise<void> }) {
   const [busy, setBusy] = useState(false)
+  const [on, setOn] = useState(app.notify)
+  useEffect(() => setOn(app.notify), [app.notify])
   return (
     <SettingsCard
       id="notifications"
@@ -373,12 +376,15 @@ export function NotificationsSection({ app, configured, onChange }: { app: App; 
       note={configured ? 'The channel is configured under Admin.' : 'No Slack channel is configured yet; an admin can add one under Admin → Deploy notifications.'}
     >
       <Switch
-        checked={app.notify}
+        checked={on}
         disabled={busy}
         onChange={async (v) => {
+          setOn(v) // flip now, revert if the save fails
           setBusy(true)
           try {
             await onChange(v)
+          } catch {
+            setOn(!v)
           } finally {
             setBusy(false)
           }

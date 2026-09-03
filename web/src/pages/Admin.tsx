@@ -10,7 +10,8 @@ import { ConfirmButton } from '../ui/Actions/ConfirmButton'
 import { Button } from '../ui/Button/Button'
 import { Card, CardBody, CardFooter, CardHeader } from '../ui/Card/Card'
 import { Chip } from '../ui/Chip/Chip'
-import { ErrorNote, Loading } from '../ui/Feedback/Feedback'
+import { ErrorNote } from '../ui/Feedback/Feedback'
+import { SkeletonTable } from '../ui/Skeleton/Skeleton'
 import { Field } from '../ui/Form/Field'
 import { Input, Select } from '../ui/Form/Input'
 import { Table } from '../ui/Table/Table'
@@ -60,7 +61,7 @@ function AdminInner() {
           )}
           {users.loading && !users.data && (
             <CardBody>
-              <Loading>Loading people</Loading>
+              <SkeletonTable rows={3} cols={4} />
             </CardBody>
           )}
           {users.data && (
@@ -104,7 +105,7 @@ function AdminInner() {
           <CardHeader title="Activity" description="Everything anyone did, newest first." />
           <CardBody>
             {audit.error && <ErrorNote>{audit.error}</ErrorNote>}
-            {audit.loading && !audit.data && <Loading>Loading activity</Loading>}
+            {audit.loading && !audit.data && <SkeletonTable rows={6} cols={2} />}
             {audit.data && audit.data.length === 0 && <p className="dim small">Nothing yet.</p>}
             {audit.data && audit.data.length > 0 && <AuditList events={audit.data} />}
           </CardBody>
@@ -220,7 +221,7 @@ function Allowlist() {
       )}
       {rules.loading && !rules.data && (
         <CardBody>
-          <Loading>Loading rules</Loading>
+          <SkeletonTable rows={2} cols={3} />
         </CardBody>
       )}
       {rules.data && rules.data.length === 0 && (

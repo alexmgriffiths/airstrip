@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import type { App, MetricPoint, MetricsResult } from '../api/types'
+import { pct } from '../lib/format'
 import { BarChart } from '../ui/BarChart/BarChart'
 import { LineChart } from '../ui/LineChart/LineChart'
 import './MetricTiles.css'
@@ -27,7 +28,7 @@ export function MetricTiles({ app, metrics, to }: { app: App; metrics: MetricsRe
   )
   return (
     <div className="mtiles" aria-label="Last hour">
-      {tile('CPU', cpu === null ? '—' : `${Math.round(cpu)}%`, `of ${cpuLabel[app.cpu] ?? app.cpu} · last hour`, s?.cpu)}
+      {tile('CPU', cpu === null ? '—' : `${pct(cpu)}%`, `of ${cpuLabel[app.cpu] ?? app.cpu} · last hour`, s?.cpu)}
       {tile('Memory', mem === null ? '—' : `${Math.round((mem / 100) * app.memoryMb)} MB`, `of ${app.memoryMb} MB · last hour`, s?.memory)}
       {tile('Requests', req === null ? '—' : req.toLocaleString('en'), err ? `${err.toLocaleString('en')} × 5xx · last hour` : 'no 5xx · last hour', s?.requests, err ? 'bad' : undefined)}
     </div>
