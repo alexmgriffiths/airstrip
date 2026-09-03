@@ -1,9 +1,13 @@
 .confirm {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-size: var(--fs-sm);
+  max-width: 100%;
+  min-width: 0;
 }
 .confirm__q {
   color: var(--ink-2);
+  overflow-wrap: anywhere;
 }

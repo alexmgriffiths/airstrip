@@ -344,7 +344,7 @@ export function ObjectBrowser(p: ObjectBrowserProps) {
                     Download
                   </Button>
                   <CopyButton text={`s3://${p.bucket}/${p.detail.key}`} label="Copy URI" />
-                  <ConfirmButton label="Delete" variant="danger" question={`Delete ${baseName(p.detail.key)}?`} onConfirm={() => p.onDelete([p.detail!.key])} />
+                  <ConfirmButton label="Delete" variant="danger" question="Delete this file?" onConfirm={() => p.onDelete([p.detail!.key])} />
                 </div>
               </>
             )}

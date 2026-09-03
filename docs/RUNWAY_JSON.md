@@ -72,3 +72,30 @@ Editors autocomplete it from the schema at
 | `schedule.runs` | `"every 15 minutes"`, a five-field cron line (UTC), `rate(...)`, `cron(...)` | Job apps. Shortest interval 5 minutes. |
 | `schedule.timeoutMinutes` | 1–360 | Default 60. |
 | `jobs[]` | `{ name, runs, command, timeoutMinutes? }` | Web apps, up to 10. Names are lowercase, digits and dashes, up to 20 characters. |
+
+## Inside the container
+
+What Runway sets for a running app, so nothing has to be configured by hand:
+
+| Variable | Value | When |
+|---|---|---|
+| `PORT` | `8080` | always; listen on it |
+| `RUNWAY_APP` | the app name | always |
+| `RUNWAY_URL` | `https://{name}.sandbox.fufild.com` | always; the public address, for absolute links and redirects |
+| `NODE_ENV` | `production` | always |
+| `DATABASE_URL` | `postgres://…?sslmode=require` | database add-on |
+| `NODE_EXTRA_CA_CERTS`, `PGSSLROOTCERT` | `/workspace/.runway/rds-global-bundle.pem` | database add-on (buildpack and static builds); Node's `pg` verifies the connection with no setting |
+| `REDIS_URL` | `redis://localhost:6379` | Redis add-on |
+| `S3_BUCKET`, `S3_REGION` | the app's bucket and region | storage add-on; the task role can read and write that bucket only |
+| your variables | from Settings → Variables | as set |
+
+Two things a framework cannot know on its own:
+
+- **The request's own URL is the task's, not the public one.** Inside the
+  task a request arrives as `http://localhost:8080/...`, so a redirect built
+  from it (`Response.redirect(new URL('/', req.url))`) sends the browser to
+  localhost. Redirect with a relative `Location` (`/`), or build absolute URLs
+  from `RUNWAY_URL`.
+- **Sign-in identity comes in a header.** With sign-in on, the load balancer
+  adds `x-amzn-oidc-data` (a signed JWT whose `email` claim is the person)
+  and `x-amzn-oidc-identity`; the app never handles passwords.

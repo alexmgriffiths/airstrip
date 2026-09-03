@@ -31,7 +31,15 @@ const DRAWER_H = '46vh'
  */
 export function Database() {
   const { app } = useApp()
-  const tables = usePoll(() => api.dbTables(app.name), { deps: [app.name] })
+  // While the database is still empty, re-read the table list: an app
+  // usually creates its tables on its first request, often after this tab
+  // was opened. Once tables exist the list stays put (Refresh re-reads it),
+  // so nothing shifts under someone who is browsing.
+  const [empty, setEmpty] = useState(true)
+  const tables = usePoll(() => api.dbTables(app.name), { deps: [app.name], intervalMs: 10_000, active: empty })
+  useEffect(() => {
+    setEmpty((tables.data?.length ?? 0) === 0)
+  }, [tables.data])
   const base = `/apps/${app.name}/database`
 
   const [open, setOpen] = useState(false)
@@ -111,7 +119,7 @@ const PAGE = 50
 
 /** Tables sub-tab: a picker, then the typed grid with sorting and paging. */
 export function DatabaseTables() {
-  const { app, tables } = useDb()
+  const { app, tables, reloadTables } = useDb()
   const [key, setKey] = useState<string>(() => (tables[0] ? `${tables[0].schema}.${tables[0].name}` : ''))
   const [offset, setOffset] = useState(0)
   const [sort, setSort] = useState<GridSort | null>(null)
@@ -127,7 +135,18 @@ export function DatabaseTables() {
   }, [tables, key])
 
   if (tables.length === 0) {
-    return <EmptyState compact title="No tables yet" body="The database is attached but empty. Once the app creates tables they appear here. You can also create them from the SQL console." />
+    return (
+      <EmptyState
+        compact
+        title="No tables yet"
+        body="The database is attached but empty. Once the app creates tables they appear here (checked every few seconds). You can also create them from the SQL console."
+        action={
+          <Button size="sm" onClick={() => void reloadTables()}>
+            Refresh
+          </Button>
+        }
+      />
+    )
   }
 
   const total = table?.rows ?? -1

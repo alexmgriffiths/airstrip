@@ -5,12 +5,22 @@
   white-space: nowrap;
 }
 
+/* The cell stays a table cell (so its height and border track the row);
+   the flex layout lives on the wrapper inside it. */
 .jobs__actions {
-  display: flex;
+  text-align: right;
+  white-space: nowrap;
+}
+.jobs__actionbar {
+  display: inline-flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  flex-wrap: wrap;
+}
+.jobs__last {
   white-space: nowrap;
+  gap: 8px;
 }
 
 .jobs__row2 {

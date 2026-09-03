@@ -21,7 +21,7 @@ export function LogPanel({
   empty?: string
   follow?: boolean
   maxHeight?: number | string
-  /** Shows a blinking cursor at the end, for a log that is still being written. */
+  /** A log still being written: announced politely to screen readers. No cursor, nothing here takes input. */
   live?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -42,7 +42,6 @@ export function LogPanel({
           </div>
         ))
       )}
-      {live && lines.length > 0 && <div className="logpanel__cursor" aria-hidden="true" />}
     </div>
   )
 }
