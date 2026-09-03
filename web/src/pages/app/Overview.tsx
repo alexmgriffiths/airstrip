@@ -1,0 +1,149 @@
+import { Link } from 'react-router-dom'
+import { api } from '../../api/client'
+import type { App, AuditEvent } from '../../api/types'
+import { AuditList } from '../../components/AuditList'
+import { shortSha } from '../../lib/slug'
+import { dateTime, duration, relativeTime } from '../../lib/time'
+import { usePoll } from '../../lib/usePoll'
+import { Button } from '../../ui/Button/Button'
+import { Card, CardBody, CardHeader } from '../../ui/Card/Card'
+import { Chip } from '../../ui/Chip/Chip'
+import { DeployStepper } from '../../ui/DeployStepper/DeployStepper'
+import { ErrorNote, Loading } from '../../ui/Feedback/Feedback'
+import { isInProgress, Status } from '../../ui/Status/Status'
+import { KeyValue } from '../../ui/Table/Table'
+import { useApp } from '../AppDetail'
+import './Overview.css'
+
+export function Overview() {
+  const { app } = useApp()
+  const audit = usePoll(() => api.appAudit(app.name), { deps: [app.name, app.updatedAt] })
+  return <OverviewBody app={app} audit={audit.data} auditError={audit.error} auditLoading={audit.loading} />
+}
+
+const cpuLabel: Record<number, string> = { 256: '¼ vCPU', 512: '½ vCPU', 1024: '1 vCPU' }
+const memLabel = (mb: number) => (mb >= 1024 ? `${mb / 1024} GB` : `${mb} MB`)
+
+/** The landing tab: what is live, where it is, what is attached, what happened. */
+export function OverviewBody({
+  app,
+  audit,
+  auditError,
+  auditLoading,
+}: {
+  app: App
+  audit: AuditEvent[] | null
+  auditError?: string | null
+  auditLoading?: boolean
+}) {
+  const d = app.latestDeployment
+  const base = `/apps/${app.name}`
+  const host = app.url.replace(/^https?:\/\//, '')
+  // The header already shows the stepper while a deployment is in flight or failed; show it here only at rest.
+  const showStepper = !d || !(isInProgress(d) || d.status === 'failed')
+  return (
+    <div className="overview">
+      <Card className="overview__deploy">
+        <CardHeader
+          title="Latest deployment"
+          description={d ? `Every push to ${app.defaultBranch} lands here.` : `Push to ${app.defaultBranch} or press Deploy now.`}
+          actions={
+            <Button to={`${base}/deployments`} size="sm">
+              All deployments
+            </Button>
+          }
+        />
+        <CardBody className="stack stack--lg">
+          {showStepper && <DeployStepper deployment={d} />}
+          {d && (
+            <div className="overview__commit">
+              <div className="grow stack stack--sm">
+                <span className="strong">{d.commitMessage || 'No commit message'}</span>
+                <span className="small dim row row--wrap" style={{ gap: '2px 10px' }}>
+                  <span>#{d.number}</span>
+                  <span className="mono">{shortSha(d.commitSha)}</span>
+                  <span>{d.trigger === 'push' ? `pushed to ${app.defaultBranch}` : `${d.trigger} by ${d.triggeredBy}`}</span>
+                  <span title={dateTime(d.startedAt)}>{relativeTime(d.startedAt)}</span>
+                  <span>{duration(d.startedAt, d.finishedAt)}</span>
+                </span>
+              </div>
+              <Status status={d.status} />
+            </div>
+          )}
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader title="Address and source" />
+        <CardBody flush>
+          <div className="overview__kv">
+            <KeyValue
+              items={[
+                {
+                  key: 'Address',
+                  value: (
+                    <a href={app.url} target="_blank" rel="noreferrer" className="link mono">
+                      {host}
+                    </a>
+                  ),
+                },
+                { key: 'Repository', value: <span className="mono">{app.repoFullName}</span> },
+                { key: 'Branch', value: <Chip mono>{app.defaultBranch}</Chip> },
+                ...(app.rootDir ? [{ key: 'Root folder', value: <span className="mono">/{app.rootDir}</span> }] : []),
+                { key: 'Framework', value: `${app.framework} · ${app.builder}` },
+                { key: 'Owner', value: app.ownerEmail },
+              ]}
+            />
+          </div>
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Attached"
+          actions={
+            <Button to={`${base}/settings#addons`} size="sm" variant="ghost">
+              Manage
+            </Button>
+          }
+        />
+        <CardBody className="stack">
+          <div className="row row--wrap" style={{ gap: 8 }}>
+            {app.hasDatabase && <Chip tone="ok">Postgres</Chip>}
+            {app.hasCache && <Chip tone="ok">Redis</Chip>}
+            {app.hasStorage && <Chip tone="ok">Storage</Chip>}
+            {app.requireAuth && <Chip tone="accent">Sign-in required</Chip>}
+            {!app.hasDatabase && !app.hasCache && !app.hasStorage && !app.requireAuth && (
+              <span className="dim small">Nothing yet. Add Postgres, Redis, storage, or sign-in from Settings.</span>
+            )}
+          </div>
+          <KeyValue
+            items={[
+              { key: 'Size', value: `${cpuLabel[app.cpu] ?? app.cpu} · ${memLabel(app.memoryMb)}` },
+              {
+                key: 'Instances',
+                value: app.replicas === 0 ? <span className="row" style={{ gap: 6 }}>0 <Chip tone="warn">paused</Chip></span> : String(app.replicas),
+              },
+              { key: 'Created', value: <span title={dateTime(app.createdAt)}>{relativeTime(app.createdAt)}</span> },
+            ]}
+          />
+        </CardBody>
+      </Card>
+
+      <Card className="overview__activity">
+        <CardHeader title="Recent activity" description="What happened to this app, newest first." />
+        <CardBody>
+          {auditError && <ErrorNote>{auditError}</ErrorNote>}
+          {auditLoading && !audit && <Loading>Loading activity</Loading>}
+          {audit && audit.length === 0 && <p className="dim small">Nothing yet.</p>}
+          {audit && audit.length > 0 && <AuditList events={audit.slice(0, 8)} withinApp />}
+          {audit && audit.length > 8 && (
+            <p className="small dim" style={{ marginTop: 8 }}>
+              Showing the latest 8. Admins can see everything under <Link to="/admin" className="link">Admin</Link>.
+            </p>
+          )}
+        </CardBody>
+      </Card>
+    </div>
+  )
+}

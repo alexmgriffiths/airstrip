@@ -1,20 +1,19 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, RouterProvider } from 'react-router-dom'
+import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom'
 import './index.css'
 import { SessionProvider } from './components/Session'
 import { Shell } from './components/Shell'
-import { ToastProvider } from './components/Toast'
 import { Admin } from './pages/Admin'
 import { AppDetail } from './pages/AppDetail'
 import { Apps } from './pages/Apps'
 import { NewApp } from './pages/NewApp'
 import { NotFound } from './pages/NotFound'
-import { Database } from './pages/app/Database'
 import { Deployments } from './pages/app/Deployments'
 import { Logs } from './pages/app/Logs'
+import { Overview } from './pages/app/Overview'
 import { Settings } from './pages/app/Settings'
-import { Variables } from './pages/app/Variables'
+import { ToastProvider } from './ui/Toast/Toast'
 
 const router = createBrowserRouter([
   {
@@ -30,11 +29,13 @@ const router = createBrowserRouter([
         path: 'apps/:name',
         element: <AppDetail />,
         children: [
-          { index: true, element: <Deployments /> },
+          { index: true, element: <Overview /> },
+          { path: 'deployments', element: <Deployments /> },
           { path: 'logs', element: <Logs /> },
-          { path: 'variables', element: <Variables /> },
-          { path: 'database', element: <Database /> },
           { path: 'settings', element: <Settings /> },
+          // Old tab URLs from the first UI; variables and add-ons now live in Settings.
+          { path: 'variables', element: <Navigate to="../settings#variables" replace /> },
+          { path: 'database', element: <Navigate to="../settings#addons" replace /> },
         ],
       },
       { path: 'admin', element: <Admin /> },

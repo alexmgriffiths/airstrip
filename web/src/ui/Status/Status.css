@@ -1,0 +1,64 @@
+.sdot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  flex: none;
+}
+.sdot--ok {
+  background: var(--ok);
+}
+.sdot--bad {
+  background: var(--bad);
+}
+.sdot--warn {
+  background: var(--warn);
+}
+.sdot--info {
+  background: var(--info);
+}
+.sdot--pulse {
+  animation: sdot-blink 1.3s ease-in-out infinite;
+}
+@keyframes sdot-blink {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.status--md {
+  font-size: var(--fs-md);
+}
+.status--lg {
+  font-size: var(--fs-lg);
+  gap: 9px;
+}
+.status--lg .sdot {
+  width: 9px;
+  height: 9px;
+}
+.status--ok {
+  color: var(--ok);
+}
+.status--bad {
+  color: var(--bad);
+}
+.status--warn {
+  color: var(--warn);
+}
+.status--info {
+  color: var(--info);
+}
+.status--neutral {
+  color: var(--ink-3);
+}

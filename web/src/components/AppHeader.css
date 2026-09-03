@@ -1,0 +1,93 @@
+.apphead {
+  background: var(--surface);
+}
+.apphead__inner {
+  max-width: var(--max);
+  margin: 0 auto;
+  padding: 24px var(--gutter) 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.apphead__row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.apphead__id {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.apphead__id .fwglyph {
+  width: 40px;
+  height: 40px;
+  font-size: 13px;
+}
+.apphead__text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.apphead__name {
+  font-size: 24px;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.apphead__source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+  flex-wrap: wrap;
+}
+.apphead__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.apphead__url {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 0 4px 0 12px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font-family: var(--mono);
+  font-size: 13px;
+  max-width: 100%;
+}
+.apphead__url a {
+  color: var(--ink);
+  max-width: 320px;
+}
+.apphead__url a:hover {
+  color: var(--accent);
+}
+.apphead__status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.apphead__stepper {
+  flex: 1;
+  min-width: 320px;
+  max-width: 640px;
+  margin-left: auto;
+}
+@media (max-width: 720px) {
+  .apphead__stepper {
+    width: 100%;
+    margin-left: 0;
+    min-width: 0;
+  }
+}

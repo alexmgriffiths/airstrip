@@ -1,0 +1,91 @@
+.settings {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 32px;
+  align-items: start;
+}
+.settings__sections {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+.settings-card {
+  scroll-margin-top: 20px;
+}
+.settings-card__head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.settings-card__title {
+  font-size: var(--fs-lg);
+}
+.settings-card__desc {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  max-width: 68ch;
+}
+.settings-card .field {
+  max-width: 420px;
+}
+.settings-card .grid-2 .field,
+.settings-card .grid-3 .field {
+  max-width: none;
+}
+
+/* add-on rows inside the Add-ons card */
+.addons {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  overflow: hidden;
+}
+.addon {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px 20px;
+  padding: 14px 16px;
+  border-top: 1px solid var(--line);
+  align-items: center;
+}
+.addon:first-child {
+  border-top: 0;
+}
+.addon__text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.addon__name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+.addon__desc {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+  max-width: 62ch;
+}
+.addon__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+@media (max-width: 800px) {
+  .settings {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .addon {
+    grid-template-columns: 1fr;
+  }
+  .addon__actions {
+    justify-content: flex-start;
+  }
+}

@@ -1,0 +1,51 @@
+import './Identity.css'
+
+/** The Fufild mark, sized in pixels. Used in the corner and nowhere else. */
+export function Mark({ size = 20 }: { size?: number }) {
+  return <img className="mark" src="/fufild-mark.png" width={size} height={size} alt="" aria-hidden="true" />
+}
+
+/** Mark plus the product name. Links home when `href` is given. */
+export function Wordmark({ size = 'md' }: { size?: 'md' | 'lg' }) {
+  return (
+    <span className={`wordmark wordmark--${size}`}>
+      <Mark size={size === 'lg' ? 28 : 20} />
+      <span className="wordmark__name">Runway</span>
+    </span>
+  )
+}
+
+/** Initial in a circle, for the signed-in person. */
+export function Avatar({ name, size = 26 }: { name: string; size?: number }) {
+  const initial = name.trim().charAt(0).toUpperCase() || '?'
+  return (
+    <span className="avatar" style={{ width: size, height: size, fontSize: Math.round(size * 0.42) }} aria-hidden="true">
+      {initial}
+    </span>
+  )
+}
+
+/** A two-letter glyph for a framework, so app cards scan by shape as well as name. */
+export function FrameworkGlyph({ framework }: { framework: string }) {
+  const g = glyphs[framework] ?? { short: framework.slice(0, 2).toUpperCase() || '?', name: framework || 'unknown' }
+  return (
+    <span className="fwglyph" title={g.name} aria-label={g.name}>
+      {g.short}
+    </span>
+  )
+}
+
+const glyphs: Record<string, { short: string; name: string }> = {
+  next: { short: 'N', name: 'Next.js' },
+  vite: { short: 'V', name: 'Vite' },
+  react: { short: 'R', name: 'React' },
+  node: { short: 'JS', name: 'Node' },
+  python: { short: 'Py', name: 'Python' },
+  go: { short: 'Go', name: 'Go' },
+  static: { short: 'S', name: 'Static site' },
+  dockerfile: { short: 'D', name: 'Dockerfile' },
+  astro: { short: 'A', name: 'Astro' },
+  remix: { short: 'Rx', name: 'Remix' },
+  nuxt: { short: 'Nx', name: 'Nuxt' },
+  svelte: { short: 'Sv', name: 'Svelte' },
+}

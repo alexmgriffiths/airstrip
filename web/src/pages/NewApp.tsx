@@ -1,88 +1,191 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../api/client'
-import type { Builder, Cpu, Plan, Repo, Replicas } from '../api/types'
-import { Field, Switch } from '../components/Field'
-import { ErrorNote, Loading } from '../components/Notice'
+import type { Builder, Cpu, Meta, Plan, Repo, Replicas } from '../api/types'
+import { builderOptions } from '../components/settings/Sections'
 import { useSession } from '../components/Session'
-import { useToast } from '../components/Toast'
 import { nameProblem, slugify } from '../lib/slug'
 import { relativeTime } from '../lib/time'
 import { usePoll } from '../lib/usePoll'
+import { Button } from '../ui/Button/Button'
+import { Card, CardBody, CardFooter, CardHeader } from '../ui/Card/Card'
+import { Chip } from '../ui/Chip/Chip'
+import { ErrorNote, Loading, Notice } from '../ui/Feedback/Feedback'
+import { Field } from '../ui/Form/Field'
+import { Input, Select } from '../ui/Form/Input'
+import { Switch } from '../ui/Form/Switch'
+import { Steps } from '../ui/Steps/Steps'
+import { KeyValue } from '../ui/Table/Table'
+import { useToast } from '../ui/Toast/Toast'
+import './NewApp.css'
 
-const builders: { value: Builder; label: string; hint: string }[] = [
-  { value: 'buildpacks', label: 'Auto-detect (buildpacks)', hint: 'For apps that run a server: Next.js, Node, Python, Go.' },
-  { value: 'static', label: 'Static site', hint: 'Build once, serve the output folder. Vite, Create React App, plain HTML.' },
-  { value: 'dockerfile', label: 'Dockerfile', hint: 'Use the Dockerfile in the repo exactly as written.' },
-]
+export type NewAppConfig = {
+  name: string
+  rootDir: string
+  builder: Builder
+  buildCommand: string
+  startCommand: string
+  outputDir: string
+  port: number
+  healthPath: string
+  cpu: Cpu
+  memoryMb: number
+  replicas: Replicas
+  wantDatabase: boolean
+  requireAuth: boolean
+}
+
+export function defaultConfig(repo: Repo): NewAppConfig {
+  return {
+    name: slugify(repo.name),
+    rootDir: '',
+    builder: 'buildpacks',
+    buildCommand: '',
+    startCommand: '',
+    outputDir: '',
+    port: 8080,
+    healthPath: '/',
+    cpu: 256,
+    memoryMb: 512,
+    replicas: 1,
+    wantDatabase: false,
+    requireAuth: false,
+  }
+}
+
+const STEPS = ['Repository', 'Configure', 'Confirm']
 
 export function NewApp() {
   const { meta } = useSession()
+  const toast = useToast()
+  const navigate = useNavigate()
   const [repo, setRepo] = useState<Repo | null>(null)
+  const [config, setConfig] = useState<NewAppConfig | null>(null)
+  const [plan, setPlan] = useState<Plan | null>(null)
+  const [step, setStep] = useState(0)
+  const [submitting, setSubmitting] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+
+  async function create() {
+    if (!repo || !config) return
+    setSubmitting(true)
+    setSubmitError(null)
+    try {
+      const app = await api.createApp({
+        name: config.name,
+        repoId: repo.id,
+        rootDir: config.rootDir || undefined,
+        builder: config.builder,
+        buildCommand: config.buildCommand || undefined,
+        startCommand: config.startCommand || undefined,
+        outputDir: config.outputDir || undefined,
+        port: config.port,
+        healthPath: config.healthPath || undefined,
+        cpu: config.cpu,
+        memoryMb: config.memoryMb,
+        replicas: config.replicas,
+        wantDatabase: config.wantDatabase,
+        requireAuth: config.requireAuth && meta.authGating,
+      })
+      toast.notify(`Created ${app.name}. First deployment is on its way.`)
+      navigate(`/apps/${app.name}/deployments`)
+    } catch (err) {
+      setSubmitError(err instanceof ApiError ? err.message : 'Could not create the app.')
+      setSubmitting(false)
+    }
+  }
 
   return (
     <div className="page page--narrow">
       <div className="page-head">
         <div>
-          <div className="eyebrow">New app</div>
-          <h1>{repo ? 'Review and create' : 'Pick a repository'}</h1>
+          <h1>{step === 0 ? 'Pick a repository' : step === 1 ? 'Configure' : 'Confirm and create'}</h1>
+          <p className="small">
+            {step === 0
+              ? 'Pushes to the default branch deploy automatically.'
+              : step === 1
+                ? 'Runway inspected the repository and filled this in. Change what you need.'
+                : 'Check the read-back. Nothing exists until you press Create.'}
+          </p>
         </div>
       </div>
-      <div className="steps" aria-label="Progress">
-        <div className={`step ${repo ? 'is-done' : 'is-active'}`}>
-          <span className="step__n">1</span> Repository
-        </div>
-        <div className={`step ${repo ? 'is-active' : ''}`}>
-          <span className="step__n">2</span> Settings
-        </div>
+      <div className="newapp__steps">
+        <Steps steps={STEPS} current={step} />
       </div>
+
       {!meta.githubAppConfigured ? (
         <GitHubNotReady installUrl={meta.githubInstallUrl} org={meta.githubOrg} />
-      ) : repo ? (
-        <ReviewStep repo={repo} onBack={() => setRepo(null)} />
-      ) : (
-        <PickRepo onPick={setRepo} installUrl={meta.githubInstallUrl} org={meta.githubOrg} />
-      )}
+      ) : step === 0 ? (
+        <PickRepo
+          installUrl={meta.githubInstallUrl}
+          org={meta.githubOrg}
+          onPick={(r) => {
+            if (r.id !== repo?.id) {
+              setConfig(defaultConfig(r))
+              setPlan(null)
+            }
+            setRepo(r)
+            setStep(1)
+          }}
+        />
+      ) : step === 1 && repo && config ? (
+        <Configure
+          repo={repo}
+          meta={meta}
+          config={config}
+          plan={plan}
+          onPlan={setPlan}
+          onChange={setConfig}
+          detect={(rootDir) => api.plan(repo.id, rootDir || undefined)}
+          onBack={() => setStep(0)}
+          onNext={() => setStep(2)}
+        />
+      ) : repo && config ? (
+        <Confirm
+          repo={repo}
+          meta={meta}
+          config={config}
+          plan={plan}
+          submitting={submitting}
+          error={submitError}
+          onBack={() => setStep(1)}
+          onCreate={() => void create()}
+        />
+      ) : null}
     </div>
   )
 }
 
 function GitHubNotReady({ installUrl, org }: { installUrl: string; org: string }) {
   return (
-    <div className="card">
-      <div className="card__body stack">
+    <Card>
+      <CardBody className="stack">
         <h2>GitHub isn't connected yet</h2>
         <p className="muted">
-          Runway reads repositories through a GitHub App installed on the <b>{org || 'company'}</b> organization. An admin
-          needs to finish that setup before anyone can create an app.
+          Runway reads repositories through a GitHub App installed on the <b>{org || 'company'}</b> organization. An admin needs to
+          finish that setup before anyone can create an app.
         </p>
         {installUrl && (
-          <a className="btn btn--primary" href={installUrl} target="_blank" rel="noreferrer">
-            Open the GitHub App setup
-          </a>
+          <div>
+            <Button variant="primary" href={installUrl} target="_blank" rel="noreferrer">
+              Open the GitHub App setup
+            </Button>
+          </div>
         )}
-      </div>
-    </div>
+      </CardBody>
+    </Card>
   )
 }
+
+// ---------- step 1: repository ----------
 
 function PickRepo({ onPick, installUrl, org }: { onPick: (r: Repo) => void; installUrl: string; org: string }) {
   const { data, error, loading, reload } = usePoll(api.repos)
   const [query, setQuery] = useState('')
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return (data ?? []).filter((r) => !q || r.fullName.toLowerCase().includes(q))
-  }, [data, query])
-
   return (
     <div className="stack">
-      <p className="muted">
-        Pushes to the default branch deploy automatically. Anything private stays private; only people signed in here can
-        see it.
-      </p>
-      <input
-        className="input input--mono"
+      <Input
+        mono
         placeholder="Search repositories"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -90,103 +193,121 @@ function PickRepo({ onPick, installUrl, org }: { onPick: (r: Repo) => void; inst
         aria-label="Search repositories"
       />
       {error && (
-        <ErrorNote>
-          {error}{' '}
-          <button className="btn btn--sm btn--ghost" onClick={() => void reload()}>
-            Retry
-          </button>
+        <ErrorNote
+          actions={
+            <Button size="sm" onClick={() => void reload()}>
+              Retry
+            </Button>
+          }
+        >
+          {error}
         </ErrorNote>
       )}
       {loading && !data && <Loading>Listing repositories</Loading>}
       {data && data.length === 0 && (
-        <div className="notice notice--accent stack">
-          <b>No repositories yet.</b>
-          <span>
-            The GitHub App can't see any repositories in <b>{org}</b>. Grant it access to the repository you want to deploy,
-            then come back.
-          </span>
-          {installUrl && (
-            <a className="btn btn--sm" href={installUrl} target="_blank" rel="noreferrer">
-              Manage repository access
-            </a>
-          )}
-        </div>
+        <Notice
+          tone="accent"
+          actions={
+            installUrl ? (
+              <Button size="sm" href={installUrl} target="_blank" rel="noreferrer">
+                Manage repository access
+              </Button>
+            ) : undefined
+          }
+        >
+          <b>No repositories yet.</b> The GitHub App can't see any repositories in <b>{org}</b>. Grant it access to the one you
+          want to deploy, then come back.
+        </Notice>
       )}
-      {data && data.length > 0 && (
-        <div className="repo-list">
-          {filtered.length === 0 && <div className="repo dim">No repositories match “{query}”.</div>}
-          {filtered.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              className="repo"
-              disabled={!!r.appName || !r.allowed}
-              title={!r.allowed ? 'Not on the allowlist. An admin can add it under Admin → Deployable repositories.' : undefined}
-              onClick={() => onPick(r)}
-            >
-              <span className="grow">
-                <span className="repo__name">{r.fullName}</span>
-                <span className="repo__meta" style={{ display: 'block' }}>
-                  {r.private ? 'Private' : 'Public'} · {r.defaultBranch} · pushed {relativeTime(r.pushedAt)}
-                </span>
-              </span>
-              {r.appName ? (
-                <span className="small dim">
-                  already deployed as <span className="mono">{r.appName}</span>
-                </span>
-              ) : !r.allowed ? (
-                <span className="small dim">not on the allowlist</span>
-              ) : (
-                <span className="small muted">Select →</span>
-              )}
-            </button>
-          ))}
-        </div>
-      )}
+      {data && data.length > 0 && <RepoList repos={data} query={query} onPick={onPick} />}
     </div>
   )
 }
 
-function ReviewStep({ repo, onBack }: { repo: Repo; onBack: () => void }) {
-  const { meta } = useSession()
-  const toast = useToast()
-  const navigate = useNavigate()
+/** The pickable list. Already-deployed and non-allowlisted repos are shown but disabled, with the reason. */
+export function RepoList({ repos, query, onPick }: { repos: Repo[]; query: string; onPick: (r: Repo) => void }) {
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return repos.filter((r) => !q || r.fullName.toLowerCase().includes(q))
+  }, [repos, query])
+  return (
+    <div className="repolist" role="list">
+      {filtered.length === 0 && <div className="repo repo--empty dim">No repositories match “{query}”.</div>}
+      {filtered.map((r) => {
+        const disabled = !!r.appName || !r.allowed
+        return (
+          <button
+            key={r.id}
+            type="button"
+            role="listitem"
+            className="repo"
+            disabled={disabled}
+            title={!r.allowed ? 'Not on the allowlist. An admin can add it under Admin → Deployable repositories.' : undefined}
+            onClick={() => onPick(r)}
+          >
+            <span className="repo__text">
+              <span className="repo__name">{r.fullName}</span>
+              <span className="repo__meta">
+                {r.private ? 'Private' : 'Public'} · {r.defaultBranch} · pushed {relativeTime(r.pushedAt)}
+              </span>
+            </span>
+            <span className="repo__side">
+              {r.appName ? (
+                <span className="small dim">
+                  deployed as <span className="mono">{r.appName}</span>
+                </span>
+              ) : !r.allowed ? (
+                <Chip>not on the allowlist</Chip>
+              ) : (
+                <span className="small repo__go">Select →</span>
+              )}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
 
-  const [rootDir, setRootDir] = useState('')
-  const [plan, setPlan] = useState<Plan | null>(null)
+// ---------- step 2: configure ----------
+
+export function Configure({
+  repo,
+  meta,
+  config,
+  plan,
+  onPlan,
+  onChange,
+  detect,
+  onBack,
+  onNext,
+}: {
+  repo: Repo
+  meta: Meta
+  config: NewAppConfig
+  plan: Plan | null
+  onPlan: (p: Plan | null) => void
+  onChange: (c: NewAppConfig) => void
+  detect: (rootDir: string) => Promise<Plan>
+  onBack: () => void
+  onNext: () => void
+}) {
   const [planError, setPlanError] = useState<string | null>(null)
-  const [planLoading, setPlanLoading] = useState(true)
+  const [planLoading, setPlanLoading] = useState(!plan)
+  const set = <K extends keyof NewAppConfig>(k: K, v: NewAppConfig[K]) => onChange({ ...config, [k]: v })
 
-  const [name, setName] = useState(slugify(repo.name))
-  const [builder, setBuilder] = useState<Builder>('buildpacks')
-  const [buildCommand, setBuildCommand] = useState('')
-  const [startCommand, setStartCommand] = useState('')
-  const [outputDir, setOutputDir] = useState('')
-  const [port, setPort] = useState(8080)
-  const [healthPath, setHealthPath] = useState('/')
-  const [cpu, setCpu] = useState<Cpu>(256)
-  const [memoryMb, setMemoryMb] = useState(512)
-  const [replicas, setReplicas] = useState<Replicas>(1)
-  const [wantDatabase, setWantDatabase] = useState(false)
-  const [requireAuth, setRequireAuth] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
-  const [submitError, setSubmitError] = useState<string | null>(null)
-
-  // Re-run detection whenever the root dir settles.
+  // Run detection on entry and whenever the root folder settles; the plan fills the build fields.
+  const rootDir = config.rootDir
   useEffect(() => {
     let cancelled = false
     setPlanLoading(true)
     setPlanError(null)
     const t = window.setTimeout(async () => {
       try {
-        const p = await api.plan(repo.id, rootDir || undefined)
+        const p = await detect(rootDir)
         if (cancelled) return
-        setPlan(p)
-        setBuilder(p.builder)
-        setBuildCommand(p.buildCommand)
-        setStartCommand(p.startCommand)
-        setOutputDir(p.outputDir)
-        setPort(p.port || 8080)
+        onPlan(p)
+        onChange({ ...config, builder: p.builder, buildCommand: p.buildCommand, startCommand: p.startCommand, outputDir: p.outputDir, port: p.port || 8080 })
       } catch (e) {
         if (!cancelled) setPlanError(e instanceof ApiError ? e.message : 'Could not inspect the repository.')
       } finally {
@@ -197,69 +318,33 @@ function ReviewStep({ repo, onBack }: { repo: Repo; onBack: () => void }) {
       cancelled = true
       window.clearTimeout(t)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repo.id, rootDir])
 
-  const nameErr = nameProblem(name)
-  const canSubmit = !nameErr && !submitting && !planLoading
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    if (!canSubmit) return
-    setSubmitting(true)
-    setSubmitError(null)
-    try {
-      const app = await api.createApp({
-        name,
-        repoId: repo.id,
-        rootDir: rootDir || undefined,
-        builder,
-        buildCommand: buildCommand || undefined,
-        startCommand: startCommand || undefined,
-        outputDir: outputDir || undefined,
-        port,
-        healthPath: healthPath || undefined,
-        cpu,
-        memoryMb,
-        replicas,
-        wantDatabase,
-        requireAuth,
-      })
-      toast.notify(`Created ${app.name}. First deployment is on its way.`)
-      navigate(`/apps/${app.name}`)
-    } catch (err) {
-      setSubmitError(err instanceof ApiError ? err.message : 'Could not create the app.')
-      setSubmitting(false)
-    }
-  }
+  const nameErr = nameProblem(config.name)
+  const hint = builderOptions.find((b) => b.value === config.builder)?.hint
 
   return (
-    <form className="stack" onSubmit={submit}>
-      <div className="card">
-        <div className="card__head">
-          <span className="mono">{repo.fullName}</span>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={onBack}>
-            Change repository
-          </button>
-        </div>
-        <div className="card__body stack" style={{ gap: 18 }}>
-          <Field
-            label="App name"
-            htmlFor="name"
-            error={name ? nameErr : null}
-            hint={
-              <span className="url-preview">
-                https://{name || 'your-app'}.{meta.baseDomain}
-              </span>
-            }
-          >
-            <input
-              id="name"
-              className={`input input--mono${name && nameErr ? ' input--invalid' : ''}`}
-              value={name}
-              onChange={(e) => setName(slugify(e.target.value))}
-              autoComplete="off"
-              spellCheck={false}
-            />
+    <form
+      className="stack stack--lg"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!nameErr && !planLoading) onNext()
+      }}
+    >
+      <Card>
+        <CardHeader
+          title={<span className="mono">{repo.fullName}</span>}
+          description={`${repo.private ? 'Private' : 'Public'} · ${repo.defaultBranch}`}
+          actions={
+            <Button size="sm" variant="ghost" onClick={onBack}>
+              Change repository
+            </Button>
+          }
+        />
+        <CardBody className="stack stack--lg">
+          <Field label="App name" htmlFor="name" error={config.name ? nameErr : null} hint={<span className="mono">https://{config.name || 'your-app'}.{meta.baseDomain}</span>}>
+            <Input id="name" mono invalid={!!config.name && !!nameErr} value={config.name} onChange={(e) => set('name', slugify(e.target.value))} autoComplete="off" spellCheck={false} />
           </Field>
 
           {planLoading ? (
@@ -267,61 +352,45 @@ function ReviewStep({ repo, onBack }: { repo: Repo; onBack: () => void }) {
           ) : planError ? (
             <ErrorNote>{planError} You can still fill in the settings by hand.</ErrorNote>
           ) : plan ? (
-            <div className="plan-notes">
-              <span>
-                Detected <b>{plan.framework}</b> at <span className="mono">{plan.headSha.slice(0, 7)}</span>
-                {plan.headMessage ? ` — ${plan.headMessage}` : ''}
-              </span>
-              {plan.notes.length > 0 && (
-                <ul style={{ margin: 0, padding: 0 }}>
-                  {plan.notes.map((n, i) => (
-                    <li key={i}>{n}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            <Notice>
+              <div className="stack stack--sm">
+                <span>
+                  Detected <b>{plan.framework}</b> at <span className="mono">{plan.headSha.slice(0, 7)}</span>
+                  {plan.headMessage ? <span className="dim"> — {plan.headMessage}</span> : ''}
+                </span>
+                {plan.notes.length > 0 && (
+                  <ul className="small muted">
+                    {plan.notes.map((n, i) => (
+                      <li key={i}>{n}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </Notice>
           ) : null}
 
-          <Field label="How to build it" htmlFor="builder" hint={builders.find((b) => b.value === builder)?.hint}>
-            <select id="builder" className="select" value={builder} onChange={(e) => setBuilder(e.target.value as Builder)}>
-              {builders.map((b) => (
+          <Field label="How to build it" htmlFor="builder" hint={hint}>
+            <Select id="builder" value={config.builder} onChange={(e) => set('builder', e.target.value as Builder)}>
+              {builderOptions.map((b) => (
                 <option key={b.value} value={b.value}>
                   {b.label}
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
 
-          {builder !== 'dockerfile' && (
+          {config.builder !== 'dockerfile' && (
             <div className="grid-2">
               <Field label="Build command" htmlFor="build" hint="Runs once during the build. Leave empty if there's nothing to build.">
-                <input
-                  id="build"
-                  className="input input--mono"
-                  value={buildCommand}
-                  onChange={(e) => setBuildCommand(e.target.value)}
-                  placeholder="npm run build"
-                />
+                <Input id="build" mono value={config.buildCommand} onChange={(e) => set('buildCommand', e.target.value)} placeholder="npm run build" />
               </Field>
-              {builder === 'static' ? (
+              {config.builder === 'static' ? (
                 <Field label="Output folder" htmlFor="out" hint="Where the built site ends up.">
-                  <input
-                    id="out"
-                    className="input input--mono"
-                    value={outputDir}
-                    onChange={(e) => setOutputDir(e.target.value)}
-                    placeholder="dist"
-                  />
+                  <Input id="out" mono value={config.outputDir} onChange={(e) => set('outputDir', e.target.value)} placeholder="dist" />
                 </Field>
               ) : (
                 <Field label="Start command" htmlFor="start" hint="Must listen on the port below.">
-                  <input
-                    id="start"
-                    className="input input--mono"
-                    value={startCommand}
-                    onChange={(e) => setStartCommand(e.target.value)}
-                    placeholder="npm start"
-                  />
+                  <Input id="start" mono value={config.startCommand} onChange={(e) => set('startCommand', e.target.value)} placeholder="npm start" />
                 </Field>
               )}
             </div>
@@ -329,85 +398,145 @@ function ReviewStep({ repo, onBack }: { repo: Repo; onBack: () => void }) {
 
           <div className="grid-3">
             <Field label="Root folder" htmlFor="rootDir" hint="For monorepos. Empty means the repo root.">
-              <input
-                id="rootDir"
-                className="input input--mono"
-                value={rootDir}
-                onChange={(e) => setRootDir(e.target.value.replace(/^\/+/, ''))}
-                placeholder="apps/site"
-              />
+              <Input id="rootDir" mono value={config.rootDir} onChange={(e) => set('rootDir', e.target.value.replace(/^\/+/, ''))} placeholder="apps/site" />
             </Field>
-            <Field label="Port" htmlFor="port" hint={builder === 'dockerfile' ? 'What the container listens on.' : 'Always 8080 for buildpacks.'}>
-              <input
-                id="port"
-                className="input input--mono"
-                type="number"
-                min={1024}
-                max={65535}
-                value={port}
-                disabled={builder !== 'dockerfile'}
-                onChange={(e) => setPort(Number(e.target.value))}
-              />
+            <Field label="Port" htmlFor="port" hint={config.builder === 'dockerfile' ? 'What the container listens on.' : 'Always 8080 for buildpacks.'}>
+              <Input id="port" mono type="number" min={1024} max={65535} value={config.port} disabled={config.builder !== 'dockerfile'} onChange={(e) => set('port', Number(e.target.value))} />
             </Field>
             <Field label="Health check path" htmlFor="health" hint="Must answer 200 once the app is up.">
-              <input id="health" className="input input--mono" value={healthPath} onChange={(e) => setHealthPath(e.target.value)} />
+              <Input id="health" mono value={config.healthPath} onChange={(e) => set('healthPath', e.target.value)} />
             </Field>
           </div>
 
-          <Switch
-            checked={wantDatabase}
-            onChange={setWantDatabase}
-            label="Add a Postgres database"
-            hint="A private database just for this app. The connection string is handed to it as DATABASE_URL."
-          />
+          <Switch checked={config.wantDatabase} onChange={(v) => set('wantDatabase', v)} label="Add a Postgres database" hint="A private database just for this app, handed to it as DATABASE_URL." />
 
           <Switch
-            checked={requireAuth && meta.authGating}
-            onChange={setRequireAuth}
+            checked={config.requireAuth && meta.authGating}
+            disabled={!meta.authGating}
+            onChange={(v) => set('requireAuth', v)}
             label="Require sign-in"
             hint={
               meta.authGating
-                ? `Visitors must sign in with a ${meta.githubOrg === 'fufild' ? 'fufild.com' : 'company'} Google account before they see the app. The app receives the signed-in user's email in a header.`
+                ? 'Visitors must sign in with a fufild.com Google account before they see the app. The app receives the signed-in email in a header.'
                 : 'Not available yet: an admin needs to finish the sign-in setup.'
             }
           />
 
-          <details className="advanced">
+          <details className="newapp__advanced">
             <summary>Size and scale</summary>
             <div className="grid-3">
               <Field label="CPU" htmlFor="cpu">
-                <select id="cpu" className="select" value={cpu} onChange={(e) => setCpu(Number(e.target.value) as Cpu)}>
+                <Select id="cpu" value={config.cpu} onChange={(e) => set('cpu', Number(e.target.value) as Cpu)}>
                   <option value={256}>¼ vCPU</option>
                   <option value={512}>½ vCPU</option>
                   <option value={1024}>1 vCPU</option>
-                </select>
+                </Select>
               </Field>
               <Field label="Memory" htmlFor="mem">
-                <select id="mem" className="select" value={memoryMb} onChange={(e) => setMemoryMb(Number(e.target.value))}>
+                <Select id="mem" value={config.memoryMb} onChange={(e) => set('memoryMb', Number(e.target.value))}>
                   <option value={512}>512 MB</option>
                   <option value={1024}>1 GB</option>
                   <option value={2048}>2 GB</option>
-                </select>
+                </Select>
               </Field>
               <Field label="Instances" htmlFor="rep" hint="Two for zero-downtime restarts.">
-                <select id="rep" className="select" value={replicas} onChange={(e) => setReplicas(Number(e.target.value) as Replicas)}>
+                <Select id="rep" value={config.replicas} onChange={(e) => set('replicas', Number(e.target.value) as Replicas)}>
                   <option value={1}>1</option>
                   <option value={2}>2</option>
-                </select>
+                </Select>
               </Field>
             </div>
           </details>
-        </div>
-      </div>
-
-      {submitError && <ErrorNote>{submitError}</ErrorNote>}
-
-      <div className="row row--between">
-        <span className="small dim">Deploys start right away and take a few minutes the first time.</span>
-        <button type="submit" className="btn btn--accent btn--lg" disabled={!canSubmit}>
-          {submitting ? 'Creating…' : 'Create and deploy'}
-        </button>
-      </div>
+        </CardBody>
+        <CardFooter note="Nothing is created yet.">
+          <Button variant="ghost" onClick={onBack}>
+            Back
+          </Button>
+          <Button type="submit" variant="primary" disabled={!!nameErr || planLoading}>
+            Review →
+          </Button>
+        </CardFooter>
+      </Card>
     </form>
+  )
+}
+
+// ---------- step 3: confirm ----------
+
+const cpuLabel: Record<number, string> = { 256: '¼ vCPU', 512: '½ vCPU', 1024: '1 vCPU' }
+
+export function Confirm({
+  repo,
+  meta,
+  config,
+  plan,
+  submitting,
+  error,
+  onBack,
+  onCreate,
+}: {
+  repo: Repo
+  meta: Meta
+  config: NewAppConfig
+  plan: Plan | null
+  submitting?: boolean
+  error?: string | null
+  onBack: () => void
+  onCreate: () => void
+}) {
+  const builder = builderOptions.find((b) => b.value === config.builder)?.label ?? config.builder
+  return (
+    <div className="stack stack--lg">
+      <Card>
+        <CardHeader title="What you'll get" description="Runway creates the container repository, the secret store, and any add-ons, then starts the first deployment." />
+        <CardBody>
+          <KeyValue
+            items={[
+              { key: 'Repository', value: <span className="mono">{repo.fullName}</span> },
+              { key: 'Branch', value: <Chip mono>{repo.defaultBranch}</Chip> },
+              ...(config.rootDir ? [{ key: 'Root folder', value: <span className="mono">/{config.rootDir}</span> }] : []),
+              {
+                key: 'Address',
+                value: (
+                  <span className="mono">
+                    https://{config.name}.{meta.baseDomain}
+                  </span>
+                ),
+              },
+              { key: 'Build', value: `${builder}${plan ? ` · ${plan.framework}` : ''}` },
+              ...(config.builder !== 'dockerfile' && config.buildCommand ? [{ key: 'Build command', value: <span className="mono">{config.buildCommand}</span> }] : []),
+              ...(config.builder === 'buildpacks' && config.startCommand ? [{ key: 'Start command', value: <span className="mono">{config.startCommand}</span> }] : []),
+              ...(config.builder === 'static' ? [{ key: 'Output folder', value: <span className="mono">{config.outputDir || 'dist'}</span> }] : []),
+              { key: 'Port · health', value: <span className="mono">{config.port} · {config.healthPath || '/'}</span> },
+              { key: 'Size', value: `${cpuLabel[config.cpu] ?? config.cpu} · ${config.memoryMb >= 1024 ? `${config.memoryMb / 1024} GB` : `${config.memoryMb} MB`} · ${config.replicas} instance${config.replicas === 1 ? '' : 's'}` },
+              {
+                key: 'Add-ons',
+                value:
+                  config.wantDatabase || (config.requireAuth && meta.authGating) ? (
+                    <span className="row row--wrap" style={{ gap: 6 }}>
+                      {config.wantDatabase && <Chip tone="ok">Postgres</Chip>}
+                      {config.requireAuth && meta.authGating && <Chip tone="accent">Sign-in required</Chip>}
+                    </span>
+                  ) : (
+                    <span className="dim">None. You can add Postgres, Redis, storage or sign-in later.</span>
+                  ),
+              },
+              ...(plan ? [{ key: 'First deployment', value: <span>
+                <span className="mono">{plan.headSha.slice(0, 7)}</span> {plan.headMessage && <span className="dim">— {plan.headMessage}</span>}
+              </span> }] : []),
+            ]}
+          />
+        </CardBody>
+        <CardFooter note="Deploys start right away and take a few minutes the first time.">
+          <Button variant="ghost" onClick={onBack} disabled={submitting}>
+            Back
+          </Button>
+          <Button variant="primary" size="lg" onClick={onCreate} loading={submitting}>
+            Create and deploy
+          </Button>
+        </CardFooter>
+      </Card>
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </div>
   )
 }

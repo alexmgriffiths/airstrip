@@ -2,22 +2,27 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { api, ApiError } from '../api/client'
 import type { Meta, User } from '../api/types'
 import { SignIn } from '../pages/SignIn'
+import { Button } from '../ui/Button/Button'
+import { Card, CardBody } from '../ui/Card/Card'
+import { Loading } from '../ui/Feedback/Feedback'
 
-type Session = {
+export type Session = {
   me: User
   meta: Meta
   signOut: () => Promise<void>
 }
 
-const SessionContext = createContext<Session | null>(null)
+export const SessionContext = createContext<Session | null>(null)
 
-const fallbackMeta: Meta = {
+export const fallbackMeta: Meta = {
   platform: 'runway',
   stage: 'sandbox',
   baseDomain: '',
   githubOrg: '',
   githubAppConfigured: false,
-  githubInstallUrl: '', authGating: false, authRedirectUri: '',
+  githubInstallUrl: '',
+  authGating: false,
+  authRedirectUri: '',
 }
 
 /**
@@ -63,22 +68,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   if (status === 'loading') {
     return (
       <div className="signin">
-        <div className="loading">Checking your session</div>
+        <Loading>Checking your session</Loading>
       </div>
     )
   }
   if (status === 'error') {
     return (
       <div className="signin">
-        <div className="card signin__card">
-          <h2>Runway is not reachable</h2>
-          <p className="signin__note">{error}</p>
-          <div style={{ marginTop: 16 }}>
-            <button className="btn" onClick={() => void load()}>
-              Try again
-            </button>
-          </div>
-        </div>
+        <Card className="signin__card">
+          <CardBody className="stack">
+            <h2>Runway is not reachable</h2>
+            <p className="muted">{error}</p>
+            <div>
+              <Button onClick={() => void load()}>Try again</Button>
+            </div>
+          </CardBody>
+        </Card>
       </div>
     )
   }

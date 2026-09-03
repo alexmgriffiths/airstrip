@@ -23,7 +23,7 @@ path of least resistance now lands inside the controls instead of around them.
 | Secrets | Only SSM SecureString under `/runway/sandbox/apps/{app}/*`. The control plane never stores values, only key names and who changed them. Task roles can read only their own prefix. |
 | Auth | Google SSO restricted to the `fufild.com` domain. `member` manages their own apps, `admin` sees everything. |
 | App sign-in | An app can require a `fufild.com` Google sign-in before the ALB forwards to it (an `authenticate-oidc` listener action). The identity broker is self-hosted [Dex](https://dexidp.io), which federates to Google: Google registers exactly one redirect URI (Dex's `/callback`), and the control plane keeps Dex's single `runway-apps` OAuth client in sync with the app callbacks over Dex's gRPC API, so gating any app stays one-click. |
-| Stack | Go control plane (`api/`), React + Vite UI (`web/`), Go CDK for core infra (`infra/`), CodeBuild spec (`builder/`). |
+| Stack | Go control plane (`api/`), React + Vite UI with Storybook (`web/`), Go CDK for core infra (`infra/`), CodeBuild spec (`builder/`). |
 | Out of scope for v1 | Per-branch preview URLs, custom domains, autoscaling, cron jobs, multiple stages. |
 
 ## Components
@@ -90,11 +90,15 @@ The deploy worker is covered by `internal/deploy/worker_test.go` with in-memory 
 ### `web/` — UI (React + Vite + TypeScript)
 
 Single-page app served by the control plane from `STATIC_DIR` with SPA
-fallback. Screens: sign in, apps board, new-app wizard (pick repo → review
-detected plan → create), app detail with Deployments / Logs / Variables /
-Database / Settings tabs, and an admin page (users, audit). Talks only to
-`/api/v1` per `docs/API.md`. Hand-written CSS, light and dark, one dependency
-(react-router). Polls only while a deployment is in flight.
+fallback. Screens: sign in, apps board (card grid), new-app wizard (pick repo
+→ configure from the detected plan → confirm → create), app detail with
+Overview / Deployments / Logs / Settings tabs (variables and add-ons are
+settings sections), and an admin page (allowlist, users, audit). Talks only
+to `/api/v1` per `docs/API.md`. Hand-written CSS driven by one token file,
+light and dark, one runtime dependency (react-router) plus bundled Inter and
+JetBrains Mono. Every visual piece is a component under `web/src/ui` with a
+Storybook story; pages compose them. Polls only while a deployment is in
+flight.
 
 ### `builder/` — build execution (CodeBuild)
 

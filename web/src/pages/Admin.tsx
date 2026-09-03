@@ -1,13 +1,20 @@
 import { useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { api, ApiError } from '../api/client'
-import type { AuditEvent, Role } from '../api/types'
-import { ConfirmButton } from '../components/Confirm'
-import { ErrorNote, Loading } from '../components/Notice'
+import type { Role } from '../api/types'
+import { AuditList } from '../components/AuditList'
 import { useSession } from '../components/Session'
-import { useToast } from '../components/Toast'
 import { dateTime, relativeTime } from '../lib/time'
 import { usePoll } from '../lib/usePoll'
+import { ConfirmButton } from '../ui/Actions/ConfirmButton'
+import { Button } from '../ui/Button/Button'
+import { Card, CardBody, CardFooter, CardHeader } from '../ui/Card/Card'
+import { Chip } from '../ui/Chip/Chip'
+import { ErrorNote, Loading } from '../ui/Feedback/Feedback'
+import { Field } from '../ui/Form/Field'
+import { Input, Select } from '../ui/Form/Input'
+import { Table } from '../ui/Table/Table'
+import { useToast } from '../ui/Toast/Toast'
 
 export function Admin() {
   const { me } = useSession()
@@ -35,31 +42,28 @@ function AdminInner() {
     <div className="page">
       <div className="page-head">
         <div>
-          <div className="eyebrow">Tower</div>
           <h1>Admin</h1>
+          <p className="small">Who can deploy what, and everything that happened.</p>
         </div>
       </div>
 
-      <div className="stack" style={{ gap: 24 }}>
+      <div className="stack stack--lg">
         <Allowlist />
 
-        <section className="card">
-          <div className="card__head">
-            <h3>People</h3>
-            <span className="small dim">Anyone with a company Google account can sign in. Admins see every app.</span>
-          </div>
+        <Card>
+          <CardHeader title="People" description="Anyone with a company Google account can sign in. Admins see every app and can change roles." />
           {users.error && (
-            <div className="card__body">
+            <CardBody>
               <ErrorNote>{users.error}</ErrorNote>
-            </div>
+            </CardBody>
           )}
           {users.loading && !users.data && (
-            <div className="card__body">
+            <CardBody>
               <Loading>Loading people</Loading>
-            </div>
+            </CardBody>
           )}
           {users.data && (
-            <table className="kv">
+            <Table>
               <thead>
                 <tr>
                   <th>Email</th>
@@ -77,9 +81,8 @@ function AdminInner() {
                       {relativeTime(u.lastSeen)}
                     </td>
                     <td>
-                      <select
-                        className="select"
-                        style={{ height: 32, width: 130 }}
+                      <Select
+                        style={{ height: 30, width: 130 }}
                         value={u.role}
                         disabled={u.id === me.id}
                         title={u.id === me.id ? "You can't change your own role." : undefined}
@@ -87,27 +90,24 @@ function AdminInner() {
                       >
                         <option value="member">Member</option>
                         <option value="admin">Admin</option>
-                      </select>
+                      </Select>
                     </td>
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </Table>
           )}
-        </section>
+        </Card>
 
-        <section className="card">
-          <div className="card__head">
-            <h3>Activity</h3>
-            <span className="small dim">Everything anyone did, newest first.</span>
-          </div>
-          <div className="card__body">
+        <Card>
+          <CardHeader title="Activity" description="Everything anyone did, newest first." />
+          <CardBody>
             {audit.error && <ErrorNote>{audit.error}</ErrorNote>}
             {audit.loading && !audit.data && <Loading>Loading activity</Loading>}
             {audit.data && audit.data.length === 0 && <p className="dim small">Nothing yet.</p>}
             {audit.data && audit.data.length > 0 && <AuditList events={audit.data} />}
-          </div>
-        </section>
+          </CardBody>
+        </Card>
       </div>
     </div>
   )
@@ -125,8 +125,7 @@ function Allowlist() {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
 
-  async function add(e: React.FormEvent) {
-    e.preventDefault()
+  async function add() {
     const p = pattern.trim()
     if (!p) return
     setBusy(true)
@@ -154,106 +153,81 @@ function Allowlist() {
   }
 
   return (
-    <section className="card">
-      <div className="card__head">
-        <h3>Deployable repositories</h3>
-        <span className="small dim">
-          Only repositories matching a rule can be deployed. Patterns are globs on the repo name, like{' '}
-          <span className="mono">sandbox-*</span>. Use <span className="mono">org/name</span> to match a full name.
-        </span>
-      </div>
-      <div className="card__body stack">
-        {rules.error && <ErrorNote>{rules.error}</ErrorNote>}
-        {rules.loading && !rules.data && <Loading>Loading rules</Loading>}
-        {rules.data && rules.data.length === 0 && (
+    <Card>
+      <CardHeader
+        title="Deployable repositories"
+        description={
+          <>
+            Only repositories matching a rule can be deployed. Patterns are globs on the repo name, like <span className="mono">sandbox-*</span>.
+            Use <span className="mono">org/name</span> to match a full name.
+          </>
+        }
+      />
+      {rules.error && (
+        <CardBody>
+          <ErrorNote>{rules.error}</ErrorNote>
+        </CardBody>
+      )}
+      {rules.loading && !rules.data && (
+        <CardBody>
+          <Loading>Loading rules</Loading>
+        </CardBody>
+      )}
+      {rules.data && rules.data.length === 0 && (
+        <CardBody>
           <p className="dim small">No rules yet, so nothing can be deployed. Add a pattern to open the door.</p>
-        )}
-        {rules.data && rules.data.length > 0 && (
-          <table className="kv">
-            <thead>
-              <tr>
-                <th>Pattern</th>
-                <th>Note</th>
-                <th>Added</th>
-                <th></th>
+        </CardBody>
+      )}
+      {rules.data && rules.data.length > 0 && (
+        <Table>
+          <thead>
+            <tr>
+              <th>Pattern</th>
+              <th>Note</th>
+              <th>Added</th>
+              <th aria-label="Actions" />
+            </tr>
+          </thead>
+          <tbody>
+            {rules.data.map((r) => (
+              <tr key={r.pattern}>
+                <td className="is-key">
+                  {r.pattern} {r.pattern === '*' && <Chip tone="warn">everything</Chip>}
+                </td>
+                <td>{r.note || <span className="dim">-</span>}</td>
+                <td className="small muted" title={dateTime(r.addedAt)}>
+                  {relativeTime(r.addedAt)} by {r.addedBy}
+                </td>
+                <td className="is-right">
+                  <ConfirmButton label="Remove" variant="ghost" question="Remove this rule?" onConfirm={() => remove(r.pattern)} />
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {rules.data.map((r) => (
-                <tr key={r.pattern}>
-                  <td className="mono">
-                    {r.pattern}
-                    {r.pattern === '*' && <span className="small dim"> (everything)</span>}
-                  </td>
-                  <td>{r.note || <span className="dim">-</span>}</td>
-                  <td className="small muted" title={dateTime(r.addedAt)}>
-                    {relativeTime(r.addedAt)} by {r.addedBy}
-                  </td>
-                  <td style={{ textAlign: 'right' }}>
-                    <ConfirmButton label="Remove" question="Remove this rule?" onConfirm={() => remove(r.pattern)} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        <form onSubmit={(e) => void add(e)} className="row row--wrap" style={{ gap: 8, alignItems: 'flex-end' }}>
-          <label className="field grow">
-            <span className="field__label">Pattern</span>
-            <input
-              className="input input--mono"
-              value={pattern}
-              onChange={(e) => setPattern(e.target.value)}
-              placeholder="sandbox-*"
-              spellCheck={false}
-              required
-            />
-          </label>
-          <label className="field grow">
-            <span className="field__label">Note</span>
-            <input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why this is allowed" />
-          </label>
-          <button type="submit" className="btn btn--accent" disabled={busy || !pattern.trim()}>
-            Add rule
-          </button>
-        </form>
-      </div>
-    </section>
+            ))}
+          </tbody>
+        </Table>
+      )}
+      <CardFooter
+        note={
+          <form
+            className="row row--wrap"
+            style={{ gap: 8, alignItems: 'flex-end' }}
+            onSubmit={(e) => {
+              e.preventDefault()
+              void add()
+            }}
+          >
+            <Field label="Pattern" htmlFor="al-pattern">
+              <Input id="al-pattern" mono value={pattern} onChange={(e) => setPattern(e.target.value)} placeholder="sandbox-*" spellCheck={false} required style={{ width: 200 }} />
+            </Field>
+            <Field label="Note" htmlFor="al-note">
+              <Input id="al-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why this is allowed" style={{ width: 260 }} />
+            </Field>
+            <Button type="submit" variant="primary" disabled={busy || !pattern.trim()} loading={busy}>
+              Add rule
+            </Button>
+          </form>
+        }
+      />
+    </Card>
   )
-}
-
-export function AuditList({ events }: { events: AuditEvent[] }) {
-  return (
-    <div className="audit">
-      {events.map((e) => (
-        <div className="audit__item" key={e.id}>
-          <span className="audit__when" title={dateTime(e.at)}>
-            {relativeTime(e.at)}
-          </span>
-          <span>
-            <span className="audit__action">{e.action}</span>
-            {e.appName && (
-              <>
-                {' '}
-                on <span className="mono">{e.appName}</span>
-              </>
-            )}{' '}
-            <span className="dim">by {e.actorEmail}</span>
-            {Object.keys(e.detail).length > 0 && (
-              <span className="small dim" style={{ display: 'block' }}>
-                {summarize(e.detail)}
-              </span>
-            )}
-          </span>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function summarize(detail: Record<string, unknown>): string {
-  return Object.entries(detail)
-    .filter(([, v]) => v !== null && v !== undefined && v !== '')
-    .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
-    .join(' · ')
 }

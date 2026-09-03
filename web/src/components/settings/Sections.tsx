@@ -1,0 +1,542 @@
+import { useState } from 'react'
+import type { App, Builder, Cpu, EnvVar, Replicas, UpdateApp } from '../../api/types'
+import { relativeTime } from '../../lib/time'
+import { ConfirmButton } from '../../ui/Actions/ConfirmButton'
+import { Button } from '../../ui/Button/Button'
+import { Chip } from '../../ui/Chip/Chip'
+import { ErrorNote, Loading, Notice } from '../../ui/Feedback/Feedback'
+import { Field } from '../../ui/Form/Field'
+import { Input, Select, Textarea } from '../../ui/Form/Input'
+import { Switch } from '../../ui/Form/Switch'
+import { Table } from '../../ui/Table/Table'
+import { SettingsCard, useSectionForm } from './SettingsCard'
+
+export type SaveApp = (patch: UpdateApp) => Promise<void>
+
+export const builderOptions: { value: Builder; label: string; hint: string }[] = [
+  { value: 'buildpacks', label: 'Auto-detect (buildpacks)', hint: 'For apps that run a server: Next.js, Node, Python, Go.' },
+  { value: 'static', label: 'Static site', hint: 'Build once, serve the output folder. Vite, Create React App, plain HTML.' },
+  { value: 'dockerfile', label: 'Dockerfile', hint: 'Use the Dockerfile in the repo exactly as written.' },
+]
+
+// ---------- General ----------
+
+export function GeneralSection({ app, onSave }: { app: App; onSave: SaveApp }) {
+  const f = useSectionForm({ rootDir: app.rootDir, healthPath: app.healthPath }, app.updatedAt)
+  const [saving, setSaving] = useState(false)
+  return (
+    <SettingsCard
+      id="general"
+      title="General"
+      description="The name is the address and can't change. Everything else here applies on the next deployment."
+      note="Applies on the next deployment."
+      dirty={f.dirty}
+      saving={saving}
+      onDiscard={f.reset}
+      onSave={async () => {
+        setSaving(true)
+        try {
+          await onSave(f.patch())
+        } finally {
+          setSaving(false)
+        }
+      }}
+    >
+      <Field label="Name" htmlFor="g-name" hint={app.url}>
+        <Input id="g-name" mono value={app.name} disabled readOnly />
+      </Field>
+      <div className="grid-2">
+        <Field label="Root folder" htmlFor="g-root" hint="For monorepos. Empty means the repo root.">
+          <Input id="g-root" mono value={f.form.rootDir} placeholder="apps/site" onChange={(e) => f.set('rootDir', e.target.value.replace(/^\/+/, ''))} />
+        </Field>
+        <Field label="Health check path" htmlFor="g-health" hint="Must answer 200 once the app is up.">
+          <Input id="g-health" mono value={f.form.healthPath} onChange={(e) => f.set('healthPath', e.target.value)} />
+        </Field>
+      </div>
+    </SettingsCard>
+  )
+}
+
+// ---------- Build ----------
+
+export function BuildSection({ app, onSave }: { app: App; onSave: SaveApp }) {
+  const f = useSectionForm(
+    { builder: app.builder, buildCommand: app.buildCommand, startCommand: app.startCommand, outputDir: app.outputDir, port: app.port },
+    app.updatedAt,
+  )
+  const [saving, setSaving] = useState(false)
+  const hint = builderOptions.find((b) => b.value === f.form.builder)?.hint
+  return (
+    <SettingsCard
+      id="build"
+      title="Build and run"
+      description="How Runway turns the repository into a running container."
+      note="Applies on the next deployment."
+      dirty={f.dirty}
+      saving={saving}
+      onDiscard={f.reset}
+      onSave={async () => {
+        setSaving(true)
+        try {
+          await onSave(f.patch())
+        } finally {
+          setSaving(false)
+        }
+      }}
+    >
+      <Field label="How to build it" htmlFor="b-builder" hint={hint}>
+        <Select id="b-builder" value={f.form.builder} onChange={(e) => f.set('builder', e.target.value as Builder)}>
+          {builderOptions.map((b) => (
+            <option key={b.value} value={b.value}>
+              {b.label}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {f.form.builder !== 'dockerfile' && (
+        <div className="grid-2">
+          <Field label="Build command" htmlFor="b-build" hint="Runs once during the build. Leave empty if there's nothing to build.">
+            <Input id="b-build" mono value={f.form.buildCommand} placeholder="npm run build" onChange={(e) => f.set('buildCommand', e.target.value)} />
+          </Field>
+          {f.form.builder === 'static' ? (
+            <Field label="Output folder" htmlFor="b-out" hint="Where the built site ends up.">
+              <Input id="b-out" mono value={f.form.outputDir} placeholder="dist" onChange={(e) => f.set('outputDir', e.target.value)} />
+            </Field>
+          ) : (
+            <Field label="Start command" htmlFor="b-start" hint="Must listen on the port below.">
+              <Input id="b-start" mono value={f.form.startCommand} placeholder="npm start" onChange={(e) => f.set('startCommand', e.target.value)} />
+            </Field>
+          )}
+        </div>
+      )}
+      <Field label="Port" htmlFor="b-port" hint={f.form.builder === 'dockerfile' ? 'What the container listens on.' : 'Always 8080 for buildpacks.'}>
+        <Input
+          id="b-port"
+          mono
+          type="number"
+          min={1024}
+          max={65535}
+          value={f.form.port}
+          disabled={f.form.builder !== 'dockerfile'}
+          onChange={(e) => f.set('port', Number(e.target.value))}
+          style={{ maxWidth: 160 }}
+        />
+      </Field>
+    </SettingsCard>
+  )
+}
+
+// ---------- Sign-in ----------
+
+export function SignInSection({ app, gating, onSave }: { app: App; gating: boolean; onSave: SaveApp }) {
+  const f = useSectionForm({ requireAuth: app.requireAuth }, app.updatedAt)
+  const [saving, setSaving] = useState(false)
+  const willRedeploy = f.dirty && app.latestDeployment !== null && app.status === 'active'
+  return (
+    <SettingsCard
+      id="signin"
+      title="Sign-in"
+      description="Put the app behind a fufild.com Google sign-in. The app receives the signed-in person's email in a header."
+      tone={willRedeploy ? 'info' : 'default'}
+      note={
+        willRedeploy
+          ? `Saving redeploys ${app.name} right away so the change takes effect. It stays reachable during the rollout.${f.form.requireAuth ? ' The very first sign-in can take a minute to start working.' : ''}`
+          : 'Changing this redeploys the app.'
+      }
+      dirty={f.dirty}
+      saving={saving}
+      disabled={!gating}
+      saveLabel={willRedeploy ? 'Save and redeploy' : 'Save'}
+      onDiscard={f.reset}
+      onSave={async () => {
+        setSaving(true)
+        try {
+          await onSave(f.patch())
+        } finally {
+          setSaving(false)
+        }
+      }}
+    >
+      {!gating && <Notice tone="accent">Not available yet: an admin needs to finish the sign-in setup.</Notice>}
+      <Switch
+        checked={f.form.requireAuth && gating}
+        disabled={!gating}
+        onChange={(v) => f.set('requireAuth', v)}
+        label="Require sign-in"
+        hint="Visitors must sign in before the app answers. Sign-in fails in Firefox private windows; that is a browser limitation."
+      />
+    </SettingsCard>
+  )
+}
+
+// ---------- Size ----------
+
+export function SizeSection({ app, onSave }: { app: App; onSave: SaveApp }) {
+  const f = useSectionForm({ cpu: app.cpu, memoryMb: app.memoryMb, replicas: app.replicas }, app.updatedAt)
+  const [saving, setSaving] = useState(false)
+  return (
+    <SettingsCard
+      id="size"
+      title="Size and scale"
+      description="Defaults are enough for most internal tools. Ceilings are 1 vCPU, 2 GB and 2 instances."
+      note="Applies on the next deployment."
+      dirty={f.dirty}
+      saving={saving}
+      onDiscard={f.reset}
+      onSave={async () => {
+        setSaving(true)
+        try {
+          await onSave(f.patch())
+        } finally {
+          setSaving(false)
+        }
+      }}
+    >
+      <div className="grid-3">
+        <Field label="CPU" htmlFor="s-cpu">
+          <Select id="s-cpu" value={f.form.cpu} onChange={(e) => f.set('cpu', Number(e.target.value) as Cpu)}>
+            <option value={256}>¼ vCPU</option>
+            <option value={512}>½ vCPU</option>
+            <option value={1024}>1 vCPU</option>
+          </Select>
+        </Field>
+        <Field label="Memory" htmlFor="s-mem">
+          <Select id="s-mem" value={f.form.memoryMb} onChange={(e) => f.set('memoryMb', Number(e.target.value))}>
+            <option value={512}>512 MB</option>
+            <option value={1024}>1 GB</option>
+            <option value={2048}>2 GB</option>
+          </Select>
+        </Field>
+        <Field label="Instances" htmlFor="s-rep" hint="0 pauses the app without deleting it. 2 gives zero-downtime restarts.">
+          <Select id="s-rep" value={f.form.replicas} onChange={(e) => f.set('replicas', Number(e.target.value) as Replicas)}>
+            <option value={0}>0 (paused)</option>
+            <option value={1}>1</option>
+            <option value={2}>2</option>
+          </Select>
+        </Field>
+      </div>
+    </SettingsCard>
+  )
+}
+
+// ---------- Variables ----------
+
+const KEY_RE = /^[A-Z][A-Z0-9_]{0,63}$/
+
+export function parseDotEnv(text: string): Record<string, string> | string {
+  const out: Record<string, string> = {}
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const i = line.indexOf('=')
+    if (i <= 0) return `Can't read “${line}”. Use KEY=value, one per line.`
+    const k = line.slice(0, i).trim()
+    let v = line.slice(i + 1).trim()
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1)
+    if (!KEY_RE.test(k)) return `“${k}” isn't a valid name. Uppercase letters, numbers and underscores.`
+    out[k] = v
+  }
+  if (Object.keys(out).length === 0) return 'Nothing to save.'
+  return out
+}
+
+export function VariablesSection({
+  vars,
+  loading,
+  error,
+  onSave,
+  onRemove,
+}: {
+  vars: EnvVar[] | null
+  loading?: boolean
+  error?: string | null
+  onSave: (vars: Record<string, string>) => Promise<void>
+  onRemove: (key: string) => Promise<void>
+}) {
+  const [mode, setMode] = useState<'one' | 'bulk'>('one')
+  const [key, setKey] = useState('')
+  const [value, setValue] = useState('')
+  const [bulk, setBulk] = useState('')
+  const [bulkErr, setBulkErr] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const keyErr = key && !KEY_RE.test(key) ? 'Uppercase letters, numbers and underscores; start with a letter.' : null
+
+  async function save(v: Record<string, string>) {
+    setSaving(true)
+    try {
+      await onSave(v)
+      setKey('')
+      setValue('')
+      setBulk('')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const canSave = mode === 'one' ? !!key && !keyErr : !!bulk.trim()
+
+  return (
+    <SettingsCard
+      id="variables"
+      title="Variables"
+      description="Environment variables for the running app. Values are encrypted the moment you save them and never shown again, so keep your own copy."
+      note="Applies on the next deployment."
+      actions={
+        <>
+          <Button variant="ghost" size="sm" onClick={() => setMode(mode === 'one' ? 'bulk' : 'one')}>
+            {mode === 'one' ? 'Paste a .env instead' : 'Add one at a time'}
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!canSave}
+            loading={saving}
+            onClick={() => {
+              if (mode === 'one') return void save({ [key]: value })
+              const parsed = parseDotEnv(bulk)
+              if (typeof parsed === 'string') return setBulkErr(parsed)
+              setBulkErr(null)
+              void save(parsed)
+            }}
+          >
+            {mode === 'one' ? 'Save variable' : 'Save all'}
+          </Button>
+        </>
+      }
+    >
+      {mode === 'one' ? (
+        <div className="grid-2">
+          <Field label="Name" htmlFor="v-key" error={keyErr}>
+            <Input
+              id="v-key"
+              mono
+              invalid={!!keyErr}
+              value={key}
+              onChange={(e) => setKey(e.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, '_'))}
+              placeholder="API_KEY"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </Field>
+          <Field label="Value" htmlFor="v-val">
+            <Input id="v-val" mono type="password" value={value} onChange={(e) => setValue(e.target.value)} autoComplete="off" />
+          </Field>
+        </div>
+      ) : (
+        <Field label="KEY=value, one per line" htmlFor="v-bulk" error={bulkErr} hint="Lines starting with # are ignored. Quotes around values are removed.">
+          <Textarea id="v-bulk" mono rows={6} value={bulk} onChange={(e) => setBulk(e.target.value)} spellCheck={false} style={{ maxWidth: 'none' }} />
+        </Field>
+      )}
+
+      {error && <ErrorNote>{error}</ErrorNote>}
+      {loading && !vars && <Loading>Loading variables</Loading>}
+      {vars && vars.length === 0 && <p className="dim small">No variables yet.</p>}
+      {vars && vars.length > 0 && (
+        <div style={{ margin: '0 -18px -18px', borderTop: '1px solid var(--line)' }}>
+          <Table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Last changed</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {vars.map((v) => (
+                <tr key={v.key}>
+                  <td className="is-key">{v.key}</td>
+                  <td className="small muted">
+                    {relativeTime(v.updatedAt)} by {v.updatedBy}
+                  </td>
+                  <td className="is-right">
+                    <ConfirmButton label="Remove" variant="ghost" question={`Remove ${v.key}?`} onConfirm={() => onRemove(v.key)} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </Table>
+        </div>
+      )}
+    </SettingsCard>
+  )
+}
+
+// ---------- Add-ons ----------
+
+const RETENTION: { days: number; label: string }[] = [
+  { days: 30, label: '30 days' },
+  { days: 90, label: '90 days' },
+  { days: 365, label: '1 year' },
+  { days: 0, label: 'Keep forever' },
+]
+
+export function AddOnsSection({
+  app,
+  onProvisionDatabase,
+  onCache,
+  onStorage,
+}: {
+  app: App
+  onProvisionDatabase: () => Promise<void>
+  onCache: (enable: boolean) => Promise<void>
+  onStorage: (enable: boolean, retentionDays: number) => Promise<void>
+}) {
+  const [busy, setBusy] = useState<string | null>(null)
+  const [days, setDays] = useState<number>(app.hasStorage ? app.storageRetentionDays : 90)
+  const locked = app.status === 'deleting'
+  const run = async (what: string, fn: () => Promise<void>) => {
+    setBusy(what)
+    try {
+      await fn()
+    } finally {
+      setBusy(null)
+    }
+  }
+  const retentionChanged = app.hasStorage && days !== app.storageRetentionDays
+
+  return (
+    <SettingsCard
+      id="addons"
+      title="Add-ons"
+      description="Private resources for this app only. Each one is handed to the app as an environment variable; nothing else can reach them."
+      note="Adding or removing an add-on redeploys the app."
+    >
+      <div className="addons">
+        <div className="addon">
+          <div className="addon__text">
+            <span className="addon__name">
+              Postgres {app.hasDatabase && <Chip tone="ok">Attached</Chip>}
+            </span>
+            <span className="addon__desc">
+              {app.hasDatabase ? (
+                <>
+                  Its own database and role on the sandbox server, as <code>DATABASE_URL</code>. Need to look inside? Ask an admin for a
+                  bastion tunnel.
+                </>
+              ) : (
+                <>
+                  One click creates a private database and role and sets <code>DATABASE_URL</code>. Most frameworks pick it up with no
+                  configuration.
+                </>
+              )}
+            </span>
+          </div>
+          <div className="addon__actions">
+            {!app.hasDatabase && (
+              <Button size="sm" variant="primary" loading={busy === 'db'} disabled={locked} onClick={() => void run('db', onProvisionDatabase)}>
+                Create database
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="addon">
+          <div className="addon__text">
+            <span className="addon__name">
+              Redis {app.hasCache && <Chip tone="ok">Attached</Chip>}
+            </span>
+            <span className="addon__desc">
+              A cache next to the app inside its own task, as <code>REDIS_URL</code>. Up to 200 MB; contents disappear on every redeploy.
+            </span>
+          </div>
+          <div className="addon__actions">
+            {app.hasCache ? (
+              <ConfirmButton label="Remove Redis" variant="danger" question="Remove Redis and redeploy?" disabled={locked || busy === 'cache'} onConfirm={() => run('cache', () => onCache(false))} />
+            ) : (
+              <Button size="sm" loading={busy === 'cache'} disabled={locked} onClick={() => void run('cache', () => onCache(true))}>
+                Add Redis
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="addon">
+          <div className="addon__text">
+            <span className="addon__name">
+              Storage {app.hasStorage && <Chip tone="ok">Attached</Chip>}
+            </span>
+            <span className="addon__desc">
+              {app.hasStorage ? (
+                <>
+                  A private S3 bucket, <code>{app.storageBucket}</code>, as <code>S3_BUCKET</code> and <code>S3_REGION</code>. No keys to
+                  manage; the app's own role can reach this bucket and nothing else.
+                  {app.storageRetentionDays === 0 && ' Kept forever, even if the app is deleted.'}
+                </>
+              ) : (
+                <>
+                  A private S3 bucket for uploads and files, as <code>S3_BUCKET</code>. Pick how long objects live.
+                </>
+              )}
+            </span>
+          </div>
+          <div className="addon__actions">
+            <Select value={days} onChange={(e) => setDays(Number(e.target.value))} disabled={locked || busy === 'storage'} style={{ width: 150 }} aria-label="Retention">
+              {RETENTION.map((r) => (
+                <option key={r.days} value={r.days}>
+                  {r.label}
+                </option>
+              ))}
+            </Select>
+            {app.hasStorage ? (
+              <>
+                {retentionChanged && (
+                  <Button size="sm" variant="primary" loading={busy === 'storage'} onClick={() => void run('storage', () => onStorage(true, days))}>
+                    Save retention
+                  </Button>
+                )}
+                <ConfirmButton
+                  label="Remove storage"
+                  variant="danger"
+                  question={app.storageRetentionDays === 0 ? 'Remove storage? The bucket is kept.' : 'Remove storage and delete everything in it?'}
+                  disabled={locked || busy === 'storage'}
+                  onConfirm={() => run('storage', () => onStorage(false, days))}
+                />
+              </>
+            ) : (
+              <Button size="sm" loading={busy === 'storage'} disabled={locked} onClick={() => void run('storage', () => onStorage(true, days))}>
+                Add storage
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </SettingsCard>
+  )
+}
+
+// ---------- Danger ----------
+
+export function DangerSection({ app, onDelete }: { app: App; onDelete: () => Promise<void> }) {
+  const [confirm, setConfirm] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  return (
+    <SettingsCard
+      id="danger"
+      title="Delete this app"
+      description="Removes the running app, its address, its variables, and its database if it has one. This can't be undone. The repository on GitHub is not touched."
+      tone="danger"
+      actions={
+        <Button
+          variant="danger"
+          size="sm"
+          disabled={confirm !== app.name || app.status === 'deleting'}
+          loading={deleting}
+          onClick={async () => {
+            setDeleting(true)
+            try {
+              await onDelete()
+            } finally {
+              setDeleting(false)
+            }
+          }}
+        >
+          Delete app
+        </Button>
+      }
+    >
+      <Field label={`Type ${app.name} to confirm`} htmlFor="d-confirm">
+        <Input id="d-confirm" mono value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" spellCheck={false} />
+      </Field>
+    </SettingsCard>
+  )
+}

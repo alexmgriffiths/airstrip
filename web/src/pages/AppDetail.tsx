@@ -1,15 +1,20 @@
 import { useState } from 'react'
-import { NavLink, Outlet, useOutletContext, useParams } from 'react-router-dom'
-import { api } from '../api/client'
+import { Outlet, useNavigate, useOutletContext, useParams } from 'react-router-dom'
+import { api, ApiError } from '../api/client'
 import type { App } from '../api/types'
-import { CopyButton } from '../components/CopyButton'
-import { Empty, ErrorNote, Loading } from '../components/Notice'
-import { RunwayStrip } from '../components/RunwayStrip'
-import { isInProgress, StatusBadge } from '../components/StatusBadge'
-import { relativeTime } from '../lib/time'
+import { AppHeader } from '../components/AppHeader'
 import { usePoll } from '../lib/usePoll'
+import { EmptyState, ErrorNote, Loading } from '../ui/Feedback/Feedback'
+import { isInProgress } from '../ui/Status/Status'
+import { Tabs } from '../ui/Tabs/Tabs'
+import { useToast } from '../ui/Toast/Toast'
 
-export type AppContext = { app: App; reloadApp: () => Promise<void> }
+export type AppContext = {
+  app: App
+  reloadApp: () => Promise<void>
+  /** Number of the deployment most recently started from this page, so the timeline can open it. */
+  lastStarted: number | null
+}
 
 export function useApp(): AppContext {
   return useOutletContext<AppContext>()
@@ -17,7 +22,11 @@ export function useApp(): AppContext {
 
 export function AppDetail() {
   const { name = '' } = useParams()
+  const toast = useToast()
+  const navigate = useNavigate()
   const [app, setApp] = useState<App | null>(null)
+  const [deploying, setDeploying] = useState(false)
+  const [lastStarted, setLastStarted] = useState<number | null>(null)
   const busy = isInProgress(app?.latestDeployment)
   const { data, error, reload: reloadApp } = usePoll(() => api.app(name), {
     intervalMs: 5_000,
@@ -26,11 +35,27 @@ export function AppDetail() {
   })
   if (data !== app) setApp(data)
 
+  async function deployNow() {
+    if (!app) return
+    setDeploying(true)
+    try {
+      const d = await api.deploy(app.name)
+      toast.notify(`Deployment #${d.number} started.`)
+      setLastStarted(d.number)
+      await reloadApp()
+      navigate(`/apps/${app.name}/deployments`)
+    } catch (e) {
+      toast.fail(e instanceof ApiError ? e.message : 'Could not start a deployment.')
+    } finally {
+      setDeploying(false)
+    }
+  }
+
   if (error && !app) {
     return (
       <div className="page page--narrow">
         {error.toLowerCase().includes('not found') ? (
-          <Empty title="No app with that name" body="It may have been deleted." action={{ to: '/', label: 'Back to apps' }} />
+          <EmptyState title="No app with that name" body="It may have been deleted." action={{ to: '/', label: 'Back to apps' }} />
         ) : (
           <ErrorNote>{error}</ErrorNote>
         )}
@@ -45,57 +70,23 @@ export function AppDetail() {
     )
   }
 
-  const d = app.latestDeployment
-  const failedAt = d?.status === 'failed' ? (d.buildStatus === 'failed' ? 'build' : 'deploy') : undefined
-
+  const base = `/apps/${app.name}`
   return (
-    <div className="page">
-      <div className="app-head">
-        <div className="row row--between row--wrap">
-          <div>
-            <div className="eyebrow">
-              {app.repoFullName} · {app.defaultBranch}
-              {app.rootDir ? ` · /${app.rootDir}` : ''}
-            </div>
-            <div className="app-head__name">{app.name}</div>
-          </div>
-          <div className="row row--wrap">
-            <StatusBadge status={d?.status} />
-            {d && (
-              <span className="small dim">
-                #{d.number} · {relativeTime(d.finishedAt ?? d.startedAt)}
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="row row--wrap">
-          <span className="app-url">
-            <a href={app.url} target="_blank" rel="noreferrer" className="truncate">
-              {app.url}
-            </a>
-            <CopyButton text={app.url} />
-          </span>
-          <a className="btn" href={app.url} target="_blank" rel="noreferrer">
-            Open ↗
-          </a>
-        </div>
-        <RunwayStrip status={d?.status ?? null} failedAt={failedAt} />
-        {app.status === 'deleting' && (
-          <div className="notice notice--error">This app is being deleted. Its address will stop working shortly.</div>
-        )}
+    <>
+      <AppHeader app={app} onDeploy={() => void deployNow()} deploying={deploying} />
+      <Tabs
+        bleed
+        ariaLabel="App sections"
+        items={[
+          { to: base, label: 'Overview', end: true },
+          { to: `${base}/deployments`, label: 'Deployments' },
+          { to: `${base}/logs`, label: 'Logs' },
+          { to: `${base}/settings`, label: 'Settings' },
+        ]}
+      />
+      <div className="page">
+        <Outlet context={{ app, reloadApp, lastStarted } satisfies AppContext} />
       </div>
-
-      <nav className="tabs" aria-label="App sections">
-        <NavLink to="" end>
-          Deployments
-        </NavLink>
-        <NavLink to="logs">Logs</NavLink>
-        <NavLink to="variables">Variables</NavLink>
-        <NavLink to="database">Database</NavLink>
-        <NavLink to="settings">Settings</NavLink>
-      </nav>
-
-      <Outlet context={{ app, reloadApp } satisfies AppContext} />
-    </div>
+    </>
   )
 }

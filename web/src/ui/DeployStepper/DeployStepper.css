@@ -1,0 +1,113 @@
+.stepper {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.stepper__step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.stepper__step:last-child {
+  flex: none;
+}
+.stepper__node {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  flex: none;
+  transition:
+    background 160ms,
+    border-color 160ms;
+}
+.stepper__line {
+  flex: 1;
+  height: 1.5px;
+  background: var(--line-strong);
+  margin: 0 10px;
+  min-width: 16px;
+}
+.stepper__line.is-done {
+  background: var(--ok);
+}
+
+.stepper__step.is-done .stepper__node {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
+.stepper__step.is-done {
+  color: var(--ink-2);
+}
+.stepper__step.is-now .stepper__node {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: 0 0 0 4px var(--focus-ring);
+  animation: stepper-pulse 1.4s ease-in-out infinite;
+}
+.stepper__step.is-now {
+  color: var(--ink);
+  font-weight: 600;
+}
+.stepper__step.is-bad .stepper__node {
+  background: var(--bad);
+  border-color: var(--bad);
+  color: #fff;
+}
+.stepper__step.is-bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+.stepper__step.is-muted .stepper__node {
+  background: var(--surface-3);
+  border-color: var(--surface-3);
+  color: var(--ink-3);
+}
+.stepper__step.is-muted + .stepper__step .stepper__line,
+.stepper__step.is-muted .stepper__line {
+  background: var(--line);
+}
+
+@keyframes stepper-pulse {
+  50% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+
+.stepper--compact .stepper__label {
+  display: none;
+}
+.stepper--compact .stepper__node {
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+.stepper--compact .stepper__line {
+  margin: 0 4px;
+  min-width: 10px;
+}
+
+@media (max-width: 560px) {
+  .stepper__label {
+    display: none;
+  }
+  .stepper__step.is-now .stepper__label,
+  .stepper__step.is-bad .stepper__label {
+    display: inline;
+  }
+}

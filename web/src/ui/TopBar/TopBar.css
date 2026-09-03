@@ -1,0 +1,104 @@
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.topbar__inner {
+  max-width: var(--max);
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+  height: var(--topbar-h);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.topbar__crumbs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.topbar__home:hover {
+  text-decoration: none;
+}
+.topbar__sep {
+  color: var(--line-strong);
+  font-size: 18px;
+  font-weight: 300;
+  user-select: none;
+}
+.topbar__crumb {
+  font-weight: 500;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 6px;
+  margin: 0 -6px;
+  border-radius: var(--radius-s);
+}
+a.topbar__crumb:hover {
+  color: var(--ink);
+  background: var(--surface-3);
+  text-decoration: none;
+}
+.topbar__crumb.is-current {
+  color: var(--ink);
+}
+.topbar__right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+.topbar__link {
+  padding: 5px 9px;
+  border-radius: var(--radius-s);
+  color: var(--ink-2);
+  font-weight: 500;
+  font-size: var(--fs-sm);
+}
+.topbar__link:hover,
+.topbar__link.is-active {
+  color: var(--ink);
+  background: var(--surface-3);
+  text-decoration: none;
+}
+.topbar__user {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.topbar__email {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sandbox-banner {
+  background: var(--warn-soft);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.02em;
+  text-align: center;
+  padding: 4px var(--gutter);
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+}
+.sandbox-banner strong {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .topbar__email,
+  .topbar__crumb:not(.is-current):not(:last-of-type) {
+    display: none;
+  }
+}

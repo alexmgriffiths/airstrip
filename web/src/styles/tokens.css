@@ -1,0 +1,127 @@
+/* Runway design tokens.
+   Picked in the design wizard (2026-09-02): Inter + JetBrains Mono, an
+   ultramarine accent, "Fog" neutrals (cool grey field, white cards, a soft
+   shadow) and soft 8px shapes with an accent-coloured primary button.
+   Status colours are fixed and separate from the accent. Everything below is
+   referenced by name; components never hard-code a colour. */
+
+:root {
+  color-scheme: light dark;
+
+  /* neutrals */
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surface-2: #f8f9fb;
+  --surface-3: #eef0f4;
+  --line: #e3e6eb;
+  --line-strong: #cfd4dc;
+  --ink: #12151c;
+  --ink-2: #5a6170;
+  --ink-3: #8a91a0;
+
+  /* accent */
+  --accent: #3b5bdb;
+  --accent-strong: #2f4bc4;
+  --accent-soft: #e8edfd;
+  --accent-ink: #ffffff;
+  --focus-ring: color-mix(in srgb, var(--accent) 28%, transparent);
+
+  /* semantic status, independent of the accent */
+  --ok: #16a34a;
+  --ok-soft: #e4f6ea;
+  --warn: #d97706;
+  --warn-soft: #fdf0d9;
+  --bad: #dc2626;
+  --bad-soft: #fde4e4;
+  --info: #2563eb;
+  --info-soft: #e3ebfd;
+
+  /* the terminal is always dark */
+  --term-bg: #0e1013;
+  --term-ink: #e3e6ea;
+  --term-dim: #6b7280;
+  --term-bad: #ff8a8a;
+  --term-line: #1f2329;
+
+  /* shape */
+  --radius: 8px;
+  --radius-s: 6px;
+  --radius-pill: 999px;
+  --shadow: 0 1px 2px rgba(18, 21, 28, 0.05), 0 6px 20px -14px rgba(18, 21, 28, 0.25);
+  --shadow-lg: 0 2px 4px rgba(18, 21, 28, 0.06), 0 16px 40px -20px rgba(18, 21, 28, 0.35);
+
+  /* type */
+  --font: 'Inter Variable', 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --fs-xs: 11px;
+  --fs-sm: 12.5px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 26px;
+
+  /* layout */
+  --max: 1120px;
+  --gutter: 24px;
+  --topbar-h: 52px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #101216;
+    --surface: #171a20;
+    --surface-2: #1d2129;
+    --surface-3: #242935;
+    --line: #2a2f39;
+    --line-strong: #3a4150;
+    --ink: #e9ebef;
+    --ink-2: #a5abb8;
+    --ink-3: #6e7584;
+
+    --accent: #7b93ff;
+    --accent-strong: #93a7ff;
+    --accent-soft: #1a2244;
+    --accent-ink: #0b0d10;
+
+    --ok: #34c26a;
+    --ok-soft: #10301c;
+    --warn: #f2a93b;
+    --warn-soft: #3a2a0d;
+    --bad: #f26b6b;
+    --bad-soft: #3a1717;
+    --info: #6f9cff;
+    --info-soft: #14213d;
+
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 20px -14px rgba(0, 0, 0, 0.7);
+    --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.5), 0 16px 40px -20px rgba(0, 0, 0, 0.8);
+  }
+}
+
+:root[data-theme='dark'] {
+  --bg: #101216;
+  --surface: #171a20;
+  --surface-2: #1d2129;
+  --surface-3: #242935;
+  --line: #2a2f39;
+  --line-strong: #3a4150;
+  --ink: #e9ebef;
+  --ink-2: #a5abb8;
+  --ink-3: #6e7584;
+
+  --accent: #7b93ff;
+  --accent-strong: #93a7ff;
+  --accent-soft: #1a2244;
+  --accent-ink: #0b0d10;
+
+  --ok: #34c26a;
+  --ok-soft: #10301c;
+  --warn: #f2a93b;
+  --warn-soft: #3a2a0d;
+  --bad: #f26b6b;
+  --bad-soft: #3a1717;
+  --info: #6f9cff;
+  --info-soft: #14213d;
+
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 20px -14px rgba(0, 0, 0, 0.7);
+  --shadow-lg: 0 2px 4px rgba(0, 0, 0, 0.5), 0 16px 40px -20px rgba(0, 0, 0, 0.8);
+}

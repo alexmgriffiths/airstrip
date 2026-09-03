@@ -1,0 +1,25 @@
+.overview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.overview__deploy,
+.overview__activity {
+  grid-column: 1 / -1;
+}
+.overview__commit {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 4px;
+}
+.overview__kv {
+  padding: 4px 18px;
+}
+@media (max-width: 800px) {
+  .overview {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,35 +1,39 @@
 import type { Meta } from '../api/types'
-import { RunwayStrip } from '../components/RunwayStrip'
+import { Button } from '../ui/Button/Button'
+import { Card, CardBody } from '../ui/Card/Card'
+import { Chip } from '../ui/Chip/Chip'
+import { Wordmark } from '../ui/Identity/Identity'
+import './SignIn.css'
 
 export function SignIn({ meta }: { meta: Meta }) {
   const next = window.location.pathname + window.location.search
   const href = `/auth/login?next=${encodeURIComponent(next === '/' ? '/' : next)}`
+  const domain = meta.githubOrg === 'fufild' || !meta.githubOrg ? 'fufild.com' : `${meta.githubOrg}.com`
 
   return (
     <div className="signin">
-      <div className="card signin__card">
-        <div className="wordmark" style={{ justifyContent: 'center', fontSize: 22 }}>
-          <span className="wordmark__mark" aria-hidden="true" />
-          Runway
-        </div>
-        <p className="muted" style={{ marginTop: 8 }}>
-          Connect a GitHub repo. Get a URL. That's it.
-        </p>
-        <div className="signin__strip">
-          <RunwayStrip status="live" legend={false} />
-        </div>
-        <a className="btn btn--primary btn--lg btn--block" href={href}>
-          Continue with Google
-        </a>
-        <p className="signin__note">
-          Sign in with your <b>@fufild.com</b> Google account. Other accounts can't get in.
-        </p>
-        {meta.stage && (
-          <p className="signin__note">
-            <span className="pill">{meta.stage}</span>
+      <Card className="signin__card">
+        <CardBody className="signin__body">
+          <Wordmark size="lg" />
+          <p className="signin__tagline">Connect a GitHub repo. Get a URL.</p>
+          <p className="muted small signin__blurb">
+            Runway builds it, hosts it in the sandbox account, and keeps it inside the guardrails. No AWS console, no
+            tickets.
           </p>
-        )}
-      </div>
+          <Button href={href} variant="primary" size="lg" block>
+            Continue with Google
+          </Button>
+          <p className="signin__note">
+            Use your <strong>@{domain}</strong> Google account. Other accounts can't get in.
+          </p>
+          {meta.stage && (
+            <div className="signin__stage">
+              <Chip mono>{meta.stage}</Chip>
+              <span className="dim small">not for production data</span>
+            </div>
+          )}
+        </CardBody>
+      </Card>
     </div>
   )
 }
