@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"runway/api/internal/awsx"
@@ -45,7 +46,7 @@ type Service struct {
 	db    Provisioner   // nil when no admin DB connection is available
 	log   *slog.Logger
 
-	authReady bool // set by EnsureAuth; false means gating unavailable
+	authReady atomic.Bool // set once the Dex client exists; false means gating unavailable
 }
 
 // EnsureAuth prepares sign-in gating: it ensures the shared Dex OAuth client
@@ -64,13 +65,46 @@ func (s *Service) EnsureAuth(ctx context.Context) error {
 	if err := s.aws.Auth.EnsureClient(ctx, s.cfg.DexClientID, s.cfg.DexClientSecret, "Runway apps", uris); err != nil {
 		return fmt.Errorf("dex client: %w", err)
 	}
-	s.authReady = true
+	s.authReady.Store(true)
 	s.log.Info("sign-in gating ready", "issuer", s.cfg.DexIssuer, "clientId", s.cfg.DexClientID, "callbacks", len(uris))
 	return nil
 }
 
 // AuthGatingAvailable reports whether apps can require sign-in.
-func (s *Service) AuthGatingAvailable() bool { return s.authReady }
+func (s *Service) AuthGatingAvailable() bool { return s.authReady.Load() }
+
+// SyncAuthLoop periodically re-asserts the shared Dex client. Dex uses
+// in-memory storage, so a lone Dex restart (a task replacement, an AZ event)
+// drops the client and would break new sign-ins until the control plane next
+// booted or an app changed. Re-creating it on a timer closes that gap: a Dex
+// restart self-heals within one interval, with no shared storage and no
+// two-writer risk. Idempotent; quiet unless it has to act or errors.
+func (s *Service) SyncAuthLoop(ctx context.Context, interval time.Duration) {
+	if s.aws == nil || s.aws.Auth == nil || !s.cfg.AuthGatingConfigured() {
+		return
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			uris, err := s.appRedirectURIs(ctx)
+			if err != nil {
+				s.log.Warn("dex re-sync: list callbacks", "err", err)
+				continue
+			}
+			if err := s.aws.Auth.EnsureClient(ctx, s.cfg.DexClientID, s.cfg.DexClientSecret, "Runway apps", uris); err != nil {
+				s.log.Warn("dex re-sync: ensure client", "err", err)
+				continue
+			}
+			if s.authReady.CompareAndSwap(false, true) {
+				s.log.Info("sign-in gating recovered", "clientId", s.cfg.DexClientID)
+			}
+		}
+	}
+}
 
 // AuthBrokerRedirectURI is the one redirect URI to register in the Google
 // OAuth client, shared by every gated app: Dex's callback.

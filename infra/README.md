@@ -7,8 +7,8 @@ contract).
 
 Cloned from `lisic-infra`, renamed, and changed in these ways: single
 `sandbox` stage, VPC 10.50.0.0/16, the wildcard certificate has its own stack,
-no Redis, no per-tenant placeholders, plus three new stacks (`oidc`,
-`build`, `control-plane`).
+no Redis, no per-tenant placeholders, plus four new stacks (`oidc`,
+`build`, `dex`, `control-plane`).
 
 ## Stacks, in deploy order
 
@@ -22,6 +22,7 @@ no Redis, no per-tenant placeholders, plus three new stacks (`oidc`,
 | `runway-sandbox-bastion` | AL2023 `t4g.micro`, SSM Session Manager only, developer IAM group for DB tunnels |
 | `runway-sandbox-oidc` | GitHub OIDC provider and `GitHubActions-runway-sandbox` role for this repo's CI |
 | `runway-sandbox-build` | CodeBuild project running `builder/buildspec.yml`, its role (push to `runway/*` ECR, read build tokens), log group, and the `runway/control-plane` ECR repo |
+| `runway-sandbox-dex` | Dex OIDC broker (Fargate) at `dex.sandbox.fufild.com` (rule priority 2), federating to Google. Cloud Map registered for in-VPC gRPC, a retained Secrets Manager client secret, in-memory storage. Its `runway/dex` ECR image is created and pushed by CI, not CDK |
 | `runway-sandbox-control-plane` | Fargate service at `runway.sandbox.fufild.com` (rule priority 1), enumerated task role, and the `runway-sandbox-app-stack-role` CloudFormation service role used for per-app stacks |
 
 `cdk deploy --all` orders them by their references.
@@ -53,9 +54,11 @@ Then:
 
 1. Point a wildcard CNAME `*.sandbox.fufild.com` at the ALB DNS name from the
    edge stack output. DNS only (gray cloud) in Cloudflare.
-2. Create a Google OAuth client (web application, redirect URI
-   `https://runway.sandbox.fufild.com/auth/callback`) and store its id and
-   secret with `./scripts/bootstrap-params.sh set GOOGLE_CLIENT_ID` and
+2. Create a Google OAuth client (web application) with two authorized redirect
+   URIs: `https://runway.sandbox.fufild.com/auth/callback` (the control plane's
+   own sign-in) and `https://dex.sandbox.fufild.com/callback` (the Dex broker,
+   shared by every app that requires sign-in). Store its id and secret with
+   `./scripts/bootstrap-params.sh set GOOGLE_CLIENT_ID` and
    `... set GOOGLE_CLIENT_SECRET`.
 3. Push the control plane image to the `runway/control-plane` repo (the
    `deploy` workflow does this; by hand, `docker build --platform linux/amd64`
@@ -81,5 +84,6 @@ Then:
 ## Cost floor
 
 Per account, always on: NAT (~$33/mo), RDS `t4g.micro` (~$15/mo), bastion
-(~$7/mo), ALB (~$22/mo), the control plane task (~$18/mo): roughly $95/mo.
+(~$7/mo), ALB (~$22/mo), the control plane task (~$18/mo), the Dex broker task
+(~$9/mo at 256 CPU / 512 MiB): roughly $105/mo.
 Apps run on Fargate Spot and add ~$3/mo each at 256 CPU / 512 MiB.

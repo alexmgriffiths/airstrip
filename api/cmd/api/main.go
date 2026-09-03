@@ -120,6 +120,9 @@ func main() {
 	srv := httpserver.New(cfg, logger, deps)
 
 	go dep.Run(ctx, 10*time.Second)
+	// Re-assert the Dex OAuth client on a timer so a lone Dex restart (it uses
+	// in-memory storage) self-heals without a control-plane restart.
+	go dep.SyncAuthLoop(ctx, 2*time.Minute)
 
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,

@@ -34,7 +34,7 @@ type Meta = {
   githubAppConfigured: boolean;   // app id + key present
   githubInstallUrl: string;  // where to install the app on the org, "" if unknown
   authGating: boolean;       // apps can require sign-in
-  authRedirectUri: string;   // register this once in the Google OAuth client
+  authRedirectUri: string;   // the Dex broker callback; register once in the Google OAuth client
 };
 ```
 
@@ -98,7 +98,7 @@ type App = {
   replicas: 0 | 1 | 2;
   hasDatabase: boolean;
   hasCache: boolean;         // Redis sidecar in the task, REDIS_URL=redis://localhost:6379
-  requireAuth: boolean;      // ALB requires a fufild.com Google sign-in before forwarding
+  requireAuth: boolean;      // ALB requires a fufild.com Google sign-in (via the Dex OIDC broker) before forwarding
   hasStorage: boolean;       // private S3 bucket; S3_BUCKET and S3_REGION injected
   storageRetentionDays: number; // 30 | 90 | 365 | 0 (forever)
   storageBucket?: string;

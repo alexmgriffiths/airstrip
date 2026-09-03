@@ -22,6 +22,7 @@ path of least resistance now lands inside the controls instead of around them.
 | Data | One shared Postgres. An app that asks for a database gets its own `DATABASE` and `ROLE`; the URL is written to SSM. Redis is an opt-in sidecar inside the app's own task (`localhost:6379`, nothing shared, no persistence). |
 | Secrets | Only SSM SecureString under `/runway/sandbox/apps/{app}/*`. The control plane never stores values, only key names and who changed them. Task roles can read only their own prefix. |
 | Auth | Google SSO restricted to the `fufild.com` domain. `member` manages their own apps, `admin` sees everything. |
+| App sign-in | An app can require a `fufild.com` Google sign-in before the ALB forwards to it (an `authenticate-oidc` listener action). The identity broker is self-hosted [Dex](https://dexidp.io), which federates to Google: Google registers exactly one redirect URI (Dex's `/callback`), and the control plane keeps Dex's single `runway-apps` OAuth client in sync with the app callbacks over Dex's gRPC API, so gating any app stays one-click. |
 | Stack | Go control plane (`api/`), React + Vite UI (`web/`), Go CDK for core infra (`infra/`), CodeBuild spec (`builder/`). |
 | Out of scope for v1 | Per-branch preview URLs, custom domains, autoscaling, cron jobs, multiple stages. |
 
@@ -61,7 +62,8 @@ read-only to everything else. Publishes its outputs to SSM under
 | `runway-sandbox-bastion` | `t4g.micro` AL2023 reachable only through SSM Session Manager, plus an IAM group for developers who need a DB tunnel. |
 | `runway-sandbox-oidc` | GitHub OIDC provider and `GitHubActions-runway-sandbox` role, trusted only by this repository's `main` branch. Used by `.github/workflows/deploy.yml`. |
 | `runway-sandbox-build` | One CodeBuild project (privileged, medium) with `builder/buildspec.yml` inlined at synth time, a role that can push to `runway/*` in ECR and read build tokens under `/runway/sandbox/build/tokens/*`, a two-week log group, and the `runway/control-plane` ECR repo (here so the image can be pushed before the service exists). |
-| `runway-sandbox-control-plane` | Fargate service at `runway.sandbox.fufild.com` (listener rule priority 1), execution role that reads `/runway/sandbox/control-plane/*`, the enumerated task role below, and the `runway-sandbox-app-stack-role` CloudFormation service role that per-app stacks run under. |
+| `runway-sandbox-dex` | The self-hosted [Dex](https://dexidp.io) OIDC broker: a small Fargate service at `dex.sandbox.fufild.com` (listener rule priority 2) that federates to Google. It registers in Cloud Map so the control plane can reach its gRPC API in-VPC to manage the one `runway-apps` OAuth client. Its client secret is a retained Secrets Manager secret. Storage is in-memory; the control plane recreates the client on boot. The `runway/dex` ECR image is created and pushed by CI. |
+| `runway-sandbox-control-plane` | Fargate service at `runway.sandbox.fufild.com` (listener rule priority 1), execution role that reads `/runway/sandbox/control-plane/*`, the enumerated task role below, and the `runway-sandbox-app-stack-role` CloudFormation service role that per-app stacks run under. Reads the Dex client secret from Secrets Manager and reaches Dex over gRPC. |
 
 `infra/scripts/bootstrap-params.sh` creates the control plane's six SecureString parameters as placeholders and lets an admin set them.
 
@@ -149,7 +151,7 @@ One stack named `runway-app-{name}`, owned by the control plane, containing:
 - Execution role: ECR pull, CloudWatch logs, and the same SSM read (for `secrets:` injection).
 - Task definition: Fargate, ARM64, `cpu`/`memory` from the app with server-side ceilings (max 1024 / 2048), non-root user expected from the image, read-only root filesystem where the builder allows, `PORT=8080`.
 - Service: desired count from the app (max 2), Fargate Spot via capacity provider strategy, rolling deploy, circuit breaker with rollback, ECS Exec disabled by default.
-- Target group with `/` health check (path configurable) and a host-header listener rule on the shared HTTPS listener. Rule priorities are allocated from a counter held by the control plane.
+- Target group with `/` health check (path configurable) and a host-header listener rule on the shared HTTPS listener. Rule priorities are allocated from a counter held by the control plane. When the app requires sign-in, the rule gets an `authenticate-oidc` action in front of the forward, pointed at Dex; the client secret is a `{{resolve:secretsmanager:...}}` dynamic reference, so it never lands in the template.
 - Log group `/ecs/runway/{name}` with 14-day retention.
 
 ## Control plane IAM
@@ -204,5 +206,5 @@ definition and rolls the service directly. First-time order of operations is in 
 - CDK bootstrap in that account and region.
 - Two Cloudflare records, DNS-only: the ACM validation CNAME (the deploy pauses on it), then the wildcard CNAME `*.sandbox.fufild.com` to the ALB.
 - A GitHub App on the `fufild` org (a manifest for one-click creation is planned): app ID, private key, webhook secret.
-- A Google OAuth client for the Fufild domain: client ID and secret.
+- A Google OAuth client for the Fufild domain: client ID and secret. Two authorized redirect URIs: `https://runway.sandbox.fufild.com/auth/callback` (the control plane's own sign-in) and `https://dex.sandbox.fufild.com/callback` (the Dex broker, shared by every gated app).
 - A GitHub OIDC role in the sandbox account for this repo's CI to deploy with, mirroring `GitHubActions-{stage}` in infra-core.
