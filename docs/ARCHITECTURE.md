@@ -166,7 +166,14 @@ reads those lines back with a filtered CloudWatch query once the build ends.
    rollout reuses it: app image tags are immutable, so a rebuild could only
    fail at the push.
 4. On build success (and Trivy pass) the control plane updates the app's
-   CloudFormation stack with the new image digest. Before a first creation
+   CloudFormation stack with the new image digest. A stack operation still
+   in progress after 25 minutes is treated as a CloudFormation stall (seen
+   once on 2026-09-03: the IAM role handler never came back after creating
+   the roles). A first creation is cancelled by deleting the half-made stack
+   and retried once automatically with the same image (`deploy.stalled` in
+   the audit log); an update is left to finish or roll back on its own while
+   the previous version keeps serving. Either way the deployment is marked
+   failed with that explanation. Before a first creation
    of an app with storage, an empty bucket left behind by an earlier failed
    attempt is removed (audited as `storage.orphan_removed`); a bucket with
    files in it blocks the creation with a plain reason instead. ECS performs a rolling

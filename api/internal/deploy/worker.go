@@ -189,6 +189,18 @@ func (s *Service) startBuild(ctx context.Context, app domain.App, d domain.Deplo
 	return s.store.UpdateDeployment(ctx, d)
 }
 
+// rolloutTimeout bounds how long a stack operation may sit in progress. A
+// healthy first creation takes two to three minutes; a service whose health
+// checks fail is rolled back by the circuit breaker in about ten.
+const rolloutTimeout = 25 * time.Minute
+
+// stallRetryMessage marks the one automatic retry after a stalled creation.
+const stallRetryMessage = "Retry after a stalled stack creation"
+
+// stallPollInterval is how often the retry checks that the cancelled stack
+// is gone; a variable so tests need not wait.
+var stallPollInterval = 10 * time.Second
+
 // readingScan is the interim event while the log catches up with the build status.
 const readingScan = "Reading scan results"
 
@@ -366,6 +378,29 @@ func (s *Service) pollRollout(ctx context.Context, app domain.App, d domain.Depl
 			}
 			return s.fail(ctx, d, humanFailure(reason))
 		}
+		// CloudFormation occasionally stalls an operation with nothing to
+		// show for it. A first creation past the limit is cancelled by
+		// deleting the half-made stack (nothing is serving yet); an update
+		// is left to CloudFormation, which finishes or rolls back on its own
+		// while the previous version keeps serving, and the deployment is
+		// marked failed so nobody waits on it.
+		if time.Since(d.StartedAt) > rolloutTimeout {
+			if strings.HasPrefix(st.Raw, "CREATE_") {
+				if err := s.aws.Stacks.Delete(ctx, s.stackName(app)); err != nil {
+					s.log.Warn("cancel stalled creation", "app", app.Name, "err", err)
+				}
+				s.audit(ctx, domain.User{}, "deploy.stalled", &app, map[string]any{"number": d.Number, "minutes": int(rolloutTimeout.Minutes())})
+				reason := fmt.Sprintf("Creating the app's stack was still not finished after %d minutes, so it was cancelled. This is a CloudFormation stall, not a problem with the app.", int(rolloutTimeout.Minutes()))
+				if d.CommitMessage != stallRetryMessage {
+					// One automatic retry with the same image, once the delete
+					// has gone through; a second stall is left for a person.
+					s.retryAfterStall(app, d)
+					return s.fail(ctx, d, reason+" It is being retried automatically.")
+				}
+				return s.fail(ctx, d, reason+" The retry stalled too; deploy again, and if it keeps happening an admin should raise it with AWS support.")
+			}
+			return s.fail(ctx, d, fmt.Sprintf("The rollout was still not finished after %d minutes. The previous version keeps serving; CloudFormation will finish or roll back on its own. Deploy again once the stack settles.", int(rolloutTimeout.Minutes())))
+		}
 		if event := humanStackStatus(st.Raw); st.Raw != "" && d.StackEvent != event {
 			d.StackEvent = event
 			return s.store.UpdateDeployment(ctx, d)
@@ -407,6 +442,34 @@ func (s *Service) finishRollout(ctx context.Context, app domain.App, d domain.De
 	s.log.Info("deployment live", "app", app.Name, "deployment", d.Number, "url", s.AppURL(app))
 	s.notifyDeployment(ctx, app, d, notify.EventLive, "")
 	return nil
+}
+
+// retryAfterStall queues one more deployment with the same image once the
+// cancelled stack is gone. Runs in the background: a delete takes a minute
+// and the worker must not block on it.
+func (s *Service) retryAfterStall(app domain.App, d domain.Deployment) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		t := time.NewTicker(stallPollInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				s.log.Warn("stalled-creation retry: stack never finished deleting", "app", app.Name)
+				return
+			case <-t.C:
+				st, err := s.aws.Stacks.Status(ctx, s.stackName(app))
+				if err != nil || st.State != awsx.StackMissing {
+					continue
+				}
+				if _, err := s.Trigger(ctx, app, domain.TriggerManual, "platform", d.CommitSHA, stallRetryMessage, d.ImageURI); err != nil {
+					s.log.Warn("stalled-creation retry could not be queued", "app", app.Name, "err", err)
+				}
+				return
+			}
+		}
+	}()
 }
 
 // clearOrphanBucket handles a bucket that exists before the app's stack

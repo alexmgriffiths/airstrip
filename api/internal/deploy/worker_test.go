@@ -403,6 +403,7 @@ func (b *fakeBuild) Get(context.Context, string) (awsx.BuildResult, error) { ret
 func (b *fakeBuild) Stop(context.Context, string) error                    { return nil }
 
 type fakeStacks struct {
+	mu          sync.Mutex
 	deployed    []string
 	templates   []string
 	changed     bool
@@ -412,6 +413,13 @@ type fakeStacks struct {
 }
 
 func (s *fakeStacks) LastFailure(context.Context, string) string { return s.lastFailure }
+
+// setStatus is for tests that race a background goroutine against the fake.
+func (s *fakeStacks) setStatus(st awsx.StackStatus) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status = st
+}
 
 type fakeBuckets struct {
 	exists, empty bool
@@ -432,8 +440,14 @@ func (s *fakeStacks) Deploy(_ context.Context, name, template, _ string, _ map[s
 	s.templates = append(s.templates, template)
 	return s.changed, nil
 }
-func (s *fakeStacks) Status(context.Context, string) (awsx.StackStatus, error) { return s.status, nil }
+func (s *fakeStacks) Status(context.Context, string) (awsx.StackStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status, nil
+}
 func (s *fakeStacks) Delete(_ context.Context, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.deleted = append(s.deleted, name)
 	return nil
 }
@@ -1295,5 +1309,82 @@ func TestMissingStackReportsLastFailure(t *testing.T) {
 	d := h.latest(t, app.ID)
 	if d.Status() != domain.StatusFailed || !strings.Contains(d.StackEvent, "missing a permission") || !strings.Contains(d.StackEvent, "s3:PutBucketCORS") {
 		t.Fatalf("reason: %+v", d)
+	}
+}
+
+// A first creation that CloudFormation leaves in progress past the limit is
+// cancelled; a stalled update is failed but the stack is left alone.
+func TestStalledRolloutTimesOut(t *testing.T) {
+	stallPollInterval = 50 * time.Millisecond
+	t.Cleanup(func() { stallPollInterval = 10 * time.Second })
+	h := newHarness(t)
+	app := h.createApp(t, false)
+	ctx := context.Background()
+	h.images.digest = "sha256:img"
+	h.svc.tick(ctx)
+	h.svc.tick(ctx)
+	d := h.latest(t, app.ID)
+	if d.RolloutStatus != domain.PhaseRunning {
+		t.Fatalf("rollout should be running: %+v", d)
+	}
+	h.svc.tick(ctx)
+	if d := h.latest(t, app.ID); d.FinishedAt != nil {
+		t.Fatal("a fresh rollout must not time out")
+	}
+	// Age the deployment past the limit.
+	h.store.mu.Lock()
+	aged := h.store.deps[d.ID]
+	aged.StartedAt = time.Now().Add(-rolloutTimeout - time.Minute)
+	h.store.deps[d.ID] = aged
+	h.store.mu.Unlock()
+	h.svc.tick(ctx)
+	d = h.latest(t, app.ID)
+	if d.Status() != domain.StatusFailed || !strings.Contains(d.StackEvent, "cancelled") || !strings.Contains(d.StackEvent, "retried automatically") || len(h.stacks.deleted) != 1 {
+		t.Fatalf("stalled creation should be cancelled: %+v deleted=%v", d, h.stacks.deleted)
+	}
+	// Once the stack is gone, one retry with the same image is queued.
+	h.stacks.setStatus(awsx.StackStatus{State: awsx.StackMissing})
+	deadline := time.Now().Add(15 * time.Second)
+	var retry domain.Deployment
+	for time.Now().Before(deadline) {
+		if deps, _ := h.store.ListInProgress(ctx); len(deps) == 1 {
+			retry = deps[0]
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if retry.ID == "" || retry.CommitMessage != stallRetryMessage || retry.ImageURI != d.ImageURI || retry.BuildStatus != domain.PhaseSkipped {
+		t.Fatalf("expected one automatic retry with the same image: %+v", retry)
+	}
+	// The retry stalling too is final.
+	h.stacks.setStatus(awsx.StackStatus{State: awsx.StackInProgress, Raw: "CREATE_IN_PROGRESS"})
+	h.svc.tick(ctx)
+	h.store.mu.Lock()
+	r := h.store.deps[retry.ID]
+	r.StartedAt = time.Now().Add(-rolloutTimeout - time.Minute)
+	h.store.deps[retry.ID] = r
+	h.store.mu.Unlock()
+	h.svc.tick(ctx)
+	if r := h.store.deps[retry.ID]; r.Status() != domain.StatusFailed || !strings.Contains(r.StackEvent, "retry stalled too") {
+		t.Fatalf("second stall should be final: %+v", r)
+	}
+
+	// An update: failed, stack untouched.
+	h2 := newHarness(t)
+	app2 := h2.createApp(t, false)
+	h2.images.digest = "sha256:img"
+	h2.svc.tick(ctx)
+	h2.svc.tick(ctx)
+	h2.stacks.status = awsx.StackStatus{State: awsx.StackInProgress, Raw: "UPDATE_IN_PROGRESS"}
+	d2 := h2.latest(t, app2.ID)
+	h2.store.mu.Lock()
+	aged2 := h2.store.deps[d2.ID]
+	aged2.StartedAt = time.Now().Add(-rolloutTimeout - time.Minute)
+	h2.store.deps[d2.ID] = aged2
+	h2.store.mu.Unlock()
+	h2.svc.tick(ctx)
+	d2 = h2.latest(t, app2.ID)
+	if d2.Status() != domain.StatusFailed || !strings.Contains(d2.StackEvent, "previous version keeps serving") || len(h2.stacks.deleted) != 0 {
+		t.Fatalf("stalled update should fail without deleting: %+v deleted=%v", d2, h2.stacks.deleted)
 	}
 }
