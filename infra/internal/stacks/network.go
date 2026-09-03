@@ -7,6 +7,7 @@ import (
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
 )
@@ -61,6 +62,19 @@ func NewNetworkStack(scope constructs.Construct, id string, props *NetworkStackP
 	// each per month. Everything reaches AWS APIs via the NAT instead.
 	vpc.AddGatewayEndpoint(jsii.String("S3Endpoint"), &awsec2.GatewayVpcEndpointOptions{
 		Service: awsec2.GatewayVpcEndpointAwsService_S3(),
+	})
+
+	// Flow logs for the whole VPC, kept a month. GuardDuty reads flow logs
+	// through its own channel; this copy is for us, so an incident can be
+	// reconstructed (which task talked to what, and when).
+	flowLogs := awslogs.NewLogGroup(stack, jsii.String("FlowLogs"), &awslogs.LogGroupProps{
+		LogGroupName:  jsii.String("/vpc/" + props.Core.AppName + "-" + props.Core.Stage + "/flow-logs"),
+		Retention:     awslogs.RetentionDays_ONE_MONTH,
+		RemovalPolicy: awscdk.RemovalPolicy_DESTROY,
+	})
+	vpc.AddFlowLog(jsii.String("FlowLog"), &awsec2.FlowLogOptions{
+		Destination: awsec2.FlowLogDestination_ToCloudWatchLogs(flowLogs, nil),
+		TrafficType: awsec2.FlowLogTrafficType_ALL,
 	})
 
 	ssm := outputs.NewCoreSSM(props.Core)

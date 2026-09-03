@@ -20,20 +20,28 @@ type Buckets interface {
 type bucketClient struct{ c *s3.Client }
 
 func (b *bucketClient) EmptyAndDelete(ctx context.Context, name string) error {
-	var token *string
+	// App buckets are versioned, so every version and every delete marker
+	// has to go before the bucket will delete; a plain object listing would
+	// leave the history behind and the DeleteBucket call would fail.
+	var keyMarker, versionMarker *string
 	for {
-		out, err := b.c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(name), ContinuationToken: token})
+		out, err := b.c.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{
+			Bucket: aws.String(name), KeyMarker: keyMarker, VersionIdMarker: versionMarker,
+		})
 		if err != nil {
 			if strings.Contains(err.Error(), "NoSuchBucket") {
 				return nil
 			}
 			return err
 		}
-		if len(out.Contents) > 0 {
-			ids := make([]s3types.ObjectIdentifier, 0, len(out.Contents))
-			for _, o := range out.Contents {
-				ids = append(ids, s3types.ObjectIdentifier{Key: o.Key})
-			}
+		ids := make([]s3types.ObjectIdentifier, 0, len(out.Versions)+len(out.DeleteMarkers))
+		for _, v := range out.Versions {
+			ids = append(ids, s3types.ObjectIdentifier{Key: v.Key, VersionId: v.VersionId})
+		}
+		for _, m := range out.DeleteMarkers {
+			ids = append(ids, s3types.ObjectIdentifier{Key: m.Key, VersionId: m.VersionId})
+		}
+		if len(ids) > 0 {
 			if _, err := b.c.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: aws.String(name), Delete: &s3types.Delete{Objects: ids, Quiet: aws.Bool(true)}}); err != nil {
 				return err
 			}
@@ -41,7 +49,7 @@ func (b *bucketClient) EmptyAndDelete(ctx context.Context, name string) error {
 		if !aws.ToBool(out.IsTruncated) {
 			break
 		}
-		token = out.NextContinuationToken
+		keyMarker, versionMarker = out.NextKeyMarker, out.NextVersionIdMarker
 	}
 	_, err := b.c.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: aws.String(name)})
 	if err != nil && strings.Contains(err.Error(), "NoSuchBucket") {

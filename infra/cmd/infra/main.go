@@ -97,15 +97,15 @@ func main() {
 	// the single Google OAuth client, so Google only ever needs one redirect
 	// URI. The control plane keeps its one client's redirect-URI list in sync.
 	dex := stacks.NewDexStack(app, core.StackName("dex"), &stacks.DexStackProps{
-		StackProps:        stackProps(),
-		Core:              core,
-		Vpc:               net.Vpc,
-		Cluster:           platform.Cluster,
-		HttpsListener:     edge.HttpsListener,
-		AlbSecurityGrp:    edge.AlbSecurityGroup,
-		Namespace:         platform.Namespace,
-		ImageTag:          envOr("IMAGE_TAG", "latest"),
-		AllowedEmailDom:   envOr("ALLOWED_EMAIL_DOMAIN", "fufild.com"),
+		StackProps:      stackProps(),
+		Core:            core,
+		Vpc:             net.Vpc,
+		Cluster:         platform.Cluster,
+		HttpsListener:   edge.HttpsListener,
+		AlbSecurityGrp:  edge.AlbSecurityGroup,
+		Namespace:       platform.Namespace,
+		ImageTag:        envOr("IMAGE_TAG", "latest"),
+		AllowedEmailDom: envOr("ALLOWED_EMAIL_DOMAIN", "fufild.com"),
 	})
 
 	_ = stacks.NewControlPlaneStack(app, core.StackName("control-plane"), &stacks.ControlPlaneStackProps{
@@ -129,6 +129,7 @@ func main() {
 		DexClientSecretArn: *dex.ClientSecret.SecretArn(),
 		DexClientSecret:    dex.ClientSecret,
 		DexGRPCEndpoint:    dex.GRPCEndpoint,
+		DexSecurityGroupId: *dex.SecurityGroup.SecurityGroupId(),
 	})
 
 	app.Synth(nil)

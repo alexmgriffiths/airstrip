@@ -21,14 +21,14 @@ import (
 // cluster, ALB and database.
 type DexStackProps struct {
 	awscdk.StackProps
-	Core              config.CoreConfig
-	Vpc               awsec2.IVpc
-	Cluster           awsecs.ICluster
-	HttpsListener     awselasticloadbalancingv2.IApplicationListener
-	AlbSecurityGrp    awsec2.ISecurityGroup
-	Namespace         awsservicediscovery.IPrivateDnsNamespace
-	ImageTag          string
-	AllowedEmailDom   string
+	Core            config.CoreConfig
+	Vpc             awsec2.IVpc
+	Cluster         awsecs.ICluster
+	HttpsListener   awselasticloadbalancingv2.IApplicationListener
+	AlbSecurityGrp  awsec2.ISecurityGroup
+	Namespace       awsservicediscovery.IPrivateDnsNamespace
+	ImageTag        string
+	AllowedEmailDom string
 }
 
 // DexStack is the Dex broker: one Fargate task at dex.{baseDomain} that
@@ -45,6 +45,9 @@ type DexStack struct {
 	GRPCEndpoint string // dex.{baseDomain-internal}:5557 reached in-VPC
 	ClientID     string
 	Service      awsecs.FargateService
+	// SecurityGroup is the broker task's SG. The control-plane stack grants
+	// itself gRPC ingress on it; nothing else may.
+	SecurityGroup awsec2.SecurityGroup
 }
 
 const (
@@ -106,12 +109,12 @@ func NewDexStack(scope constructs.Construct, id string, props *DexStackProps) *D
 		Image:         awsecs.ContainerImage_FromEcrRepository(repo, jsii.String(props.ImageTag)),
 		Logging:       awsecs.LogDrivers_AwsLogs(&awsecs.AwsLogDriverProps{LogGroup: logGroup, StreamPrefix: jsii.String("dex")}),
 		Environment: &map[string]*string{
-			"DEX_ISSUER":            jsii.String(issuer),
-			"DEX_CLIENT_ID":         jsii.String(dexClientID),
-			"DEX_HTTP_ADDR":         jsii.String("0.0.0.0:5556"),
-			"DEX_GRPC_ADDR":         jsii.String("0.0.0.0:5557"),
-			"DEX_GOOGLE_REDIRECT":   jsii.String(issuer + "/callback"),
-			"DEX_ALLOWED_DOMAIN":    jsii.String(props.AllowedEmailDom),
+			"DEX_ISSUER":          jsii.String(issuer),
+			"DEX_CLIENT_ID":       jsii.String(dexClientID),
+			"DEX_HTTP_ADDR":       jsii.String("0.0.0.0:5556"),
+			"DEX_GRPC_ADDR":       jsii.String("0.0.0.0:5557"),
+			"DEX_GOOGLE_REDIRECT": jsii.String(issuer + "/callback"),
+			"DEX_ALLOWED_DOMAIN":  jsii.String(props.AllowedEmailDom),
 		},
 		Secrets: &map[string]awsecs.Secret{
 			"DEX_GOOGLE_ID":     awsecs.Secret_FromSsmParameter(googleID),
@@ -130,25 +133,29 @@ func NewDexStack(scope constructs.Construct, id string, props *DexStackProps) *D
 		Description:      jsii.String(core.AppName + " dex broker"),
 	})
 	sg.AddIngressRule(awsec2.Peer_SecurityGroupId(props.AlbSecurityGrp.SecurityGroupId(), nil), awsec2.Port_Tcp(jsii.Number(dexHTTPPort)), jsii.String("http from ALB"), nil)
-	// gRPC is plaintext but reachable only from inside the VPC (the control
-	// plane's task). No public path exists; nothing outside the VPC routes here.
-	sg.AddIngressRule(awsec2.Peer_Ipv4(props.Vpc.VpcCidrBlock()), awsec2.Port_Tcp(jsii.Number(dexGRPCPort)), jsii.String("grpc from control plane (in-VPC)"), nil)
+	// The gRPC API (port 5557) is plaintext and unauthenticated: whoever can
+	// reach it can rewrite the OAuth client every gated app signs in through.
+	// So no rule for it lives here. The control-plane stack adds one ingress
+	// rule from its own task security group to this SG (the same imported-SG
+	// pattern the database uses). App tasks share the VPC but cannot reach it.
 
 	service := awsecs.NewFargateService(stack, jsii.String("Service"), &awsecs.FargateServiceProps{
-		Cluster:              props.Cluster,
-		ServiceName:          jsii.String(core.AppName + "-dex"),
-		TaskDefinition:       taskDef,
-		DesiredCount:         jsii.Number(1),
-		SecurityGroups:       &[]awsec2.ISecurityGroup{sg},
-		VpcSubnets:           &awsec2.SubnetSelection{SubnetType: awsec2.SubnetType_PRIVATE_WITH_EGRESS},
-		CircuitBreaker:       &awsecs.DeploymentCircuitBreaker{Enable: jsii.Bool(true), Rollback: jsii.Bool(true)},
-		MinHealthyPercent:    jsii.Number(0),
+		Cluster:        props.Cluster,
+		ServiceName:    jsii.String(core.AppName + "-dex"),
+		TaskDefinition: taskDef,
+		DesiredCount:   jsii.Number(1),
+		SecurityGroups: &[]awsec2.ISecurityGroup{sg},
+		VpcSubnets:     &awsec2.SubnetSelection{SubnetType: awsec2.SubnetType_PRIVATE_WITH_EGRESS},
+		CircuitBreaker: &awsecs.DeploymentCircuitBreaker{Enable: jsii.Bool(true), Rollback: jsii.Bool(true)},
+		// Start the new task before stopping the old one: a Dex gap logs
+		// every gated app's visitors out (in-memory signing keys).
+		MinHealthyPercent:    jsii.Number(100),
 		MaxHealthyPercent:    jsii.Number(200),
 		EnableExecuteCommand: jsii.Bool(false),
 		CloudMapOptions: &awsecs.CloudMapOptions{
-			Name:          jsii.String("dex"),
+			Name:              jsii.String("dex"),
 			CloudMapNamespace: props.Namespace,
-			DnsRecordType: awsservicediscovery.DnsRecordType_A,
+			DnsRecordType:     awsservicediscovery.DnsRecordType_A,
 		},
 	})
 
@@ -174,11 +181,12 @@ func NewDexStack(scope constructs.Construct, id string, props *DexStackProps) *D
 	})
 
 	return &DexStack{
-		Stack:        stack,
-		ClientSecret: clientSecret,
-		Issuer:       issuer,
-		GRPCEndpoint: "dex." + core.AppName + "-" + core.Stage + ".local:5557",
-		ClientID:     dexClientID,
-		Service:      service,
+		Stack:         stack,
+		ClientSecret:  clientSecret,
+		Issuer:        issuer,
+		GRPCEndpoint:  "dex." + core.AppName + "-" + core.Stage + ".local:5557",
+		ClientID:      dexClientID,
+		Service:       service,
+		SecurityGroup: sg,
 	}
 }

@@ -129,15 +129,18 @@ func TestStorage(t *testing.T) {
 	s := spec()
 	s.HasStorage, s.StorageRetention = true, 90
 	out, _ := Render(s)
-	for _, want := range []string{`"AWS::S3::Bucket"`, `"ExpirationInDays": 90`, `"S3_BUCKET"`, `"BlockPublicAcls": true`, `"DeletionPolicy": "Retain"`, `arn:aws:s3:::runway-app-demo-123456789012/*`} {
+	for _, want := range []string{`"AWS::S3::Bucket"`, `"ExpirationInDays": 90`, `"S3_BUCKET"`, `"BlockPublicAcls": true`, `"DeletionPolicy": "Retain"`, `arn:aws:s3:::runway-app-demo-123456789012/*`, `"VersioningConfiguration"`, `"NoncurrentDays": 30`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %s", want)
 		}
 	}
 	s.StorageRetention = 0
 	out, _ = Render(s)
-	if strings.Contains(out, "LifecycleConfiguration") {
-		t.Fatal("forever must have no lifecycle rule")
+	if strings.Contains(out, "ExpirationInDays") {
+		t.Fatal("forever must not expire current objects")
+	}
+	if !strings.Contains(out, `"NoncurrentDays": 30`) {
+		t.Fatal("forever still expires old versions")
 	}
 	if strings.Contains(spec_plain(), "AWS::S3::Bucket") {
 		t.Fatal("no bucket by default")

@@ -60,7 +60,27 @@ func NewBastionStack(scope constructs.Construct, id string, props *BastionStackP
 		},
 	}))
 
-	// Allow reading database credentials from Secrets Manager
+	// The control plane's own secrets (GitHub App private key, Google client
+	// secret, session secret) are never needed from a shell. Deny them to the
+	// instance outright so the prefix grant above cannot reach them.
+	role.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+		Effect: awsiam.Effect_DENY,
+		Actions: &[]*string{
+			jsii.String("ssm:GetParameter"),
+			jsii.String("ssm:GetParameters"),
+			jsii.String("ssm:GetParametersByPath"),
+		},
+		Resources: &[]*string{
+			awscdk.Fn_Sub(
+				jsii.String("arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/"+appName+"/"+stage+"/control-plane/*"),
+				nil,
+			),
+		},
+	}))
+
+	// Allow reading the shared Postgres admin credentials from Secrets
+	// Manager, and nothing else there (the Dex client secret lives under the
+	// same prefix and has no business on a bastion).
 	role.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Effect: awsiam.Effect_ALLOW,
 		Actions: &[]*string{
@@ -68,7 +88,7 @@ func NewBastionStack(scope constructs.Construct, id string, props *BastionStackP
 		},
 		Resources: &[]*string{
 			awscdk.Fn_Sub(
-				jsii.String("arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:/"+appName+"/"+stage+"/*"),
+				jsii.String("arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:/"+appName+"/"+stage+"/db-credentials-*"),
 				nil,
 			),
 		},
@@ -190,6 +210,23 @@ func NewBastionStack(scope constructs.Construct, id string, props *BastionStackP
 				Resources: &[]*string{
 					awscdk.Fn_Sub(
 						jsii.String("arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/"+appName+"/"+stage+"/*"),
+						nil,
+					),
+				},
+			}),
+
+			// SSM: never the control plane's own secrets, whatever else the
+			// prefix grant above allows.
+			awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+				Effect: awsiam.Effect_DENY,
+				Actions: &[]*string{
+					jsii.String("ssm:GetParameter"),
+					jsii.String("ssm:GetParameters"),
+					jsii.String("ssm:GetParametersByPath"),
+				},
+				Resources: &[]*string{
+					awscdk.Fn_Sub(
+						jsii.String("arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/"+appName+"/"+stage+"/control-plane/*"),
 						nil,
 					),
 				},

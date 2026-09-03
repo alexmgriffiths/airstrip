@@ -237,8 +237,11 @@ func Render(s Spec) (string, error) {
 				"CapacityProviderStrategy": []map[string]any{{"CapacityProvider": "FARGATE_SPOT", "Weight": 1, "Base": 0}},
 				"TaskDefinition":           ref("TaskDefinition", ""),
 				"DesiredCount":             s.Replicas,
+				// Start the new task before stopping the old one, so a push
+				// never takes the app offline; the circuit breaker still
+				// rolls back if the new task never turns healthy.
 				"DeploymentConfiguration": map[string]any{
-					"MinimumHealthyPercent":    0,
+					"MinimumHealthyPercent":    100,
 					"MaximumPercent":           200,
 					"DeploymentCircuitBreaker": map[string]bool{"Enable": true, "Rollback": true},
 				},
@@ -286,12 +289,20 @@ func Render(s Spec) (string, error) {
 				"MaxAge":         3000,
 			}}}
 		}
-		if s.StorageRetention > 0 {
-			props["LifecycleConfiguration"] = map[string]any{"Rules": []map[string]any{{
-				"Id": "expire", "Status": "Enabled", "ExpirationInDays": s.StorageRetention,
-				"AbortIncompleteMultipartUpload": map[string]int{"DaysAfterInitiation": 7},
-			}}}
+		// Versioning so an overwrite or a delete from the Storage tab (or a
+		// buggy app) can be undone for 30 days; older versions expire so the
+		// bucket does not grow without bound. The retention rule, when set,
+		// still expires current objects after the chosen number of days.
+		props["VersioningConfiguration"] = map[string]string{"Status": "Enabled"}
+		expire := map[string]any{
+			"Id": "expire", "Status": "Enabled",
+			"NoncurrentVersionExpiration":    map[string]int{"NoncurrentDays": 30},
+			"AbortIncompleteMultipartUpload": map[string]int{"DaysAfterInitiation": 7},
 		}
+		if s.StorageRetention > 0 {
+			expire["ExpirationInDays"] = s.StorageRetention
+		}
+		props["LifecycleConfiguration"] = map[string]any{"Rules": []map[string]any{expire}}
 		// Retained on stack delete: the control plane empties and removes it
 		// unless the app chose "keep forever".
 		resources["Bucket"] = map[string]any{"Type": "AWS::S3::Bucket", "DeletionPolicy": "Retain", "UpdateReplacePolicy": "Retain", "Properties": props}
@@ -301,6 +312,7 @@ func Render(s Spec) (string, error) {
 				"Version": "2012-10-17",
 				"Statement": []map[string]any{
 					{"Effect": "Allow", "Action": []string{"s3:ListBucket", "s3:GetBucketLocation"}, "Resource": "arn:aws:s3:::" + bucket},
+					// No DeleteObjectVersion: the app can hide an object, not erase its history.
 					{"Effect": "Allow", "Action": []string{"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"}, "Resource": "arn:aws:s3:::" + bucket + "/*"},
 				},
 			},

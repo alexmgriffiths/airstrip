@@ -48,12 +48,16 @@ func NewEdgeStack(scope constructs.Construct, id string, props *EdgeStackProps) 
 		SecurityGroup:  albSg,
 		// Drop requests with malformed headers before they reach any app.
 		DropInvalidHeaderFields: jsii.Bool(true),
+		// Every app hostname resolves here; losing it takes every app down.
+		DeletionProtection: jsii.Bool(true),
 	})
 
+	// Access logs are the only per-request record of who reached which app.
+	// 90 days covers the usual "when did this start" question.
 	accessLogBucket := awss3.NewBucket(stack, jsii.String("AlbAccessLogBucket"), &awss3.BucketProps{
 		BucketName:        jsii.String(props.Core.AppName + "-" + props.Core.Stage + "-alb-access-logs"),
 		RemovalPolicy:     awscdk.RemovalPolicy_RETAIN,
-		LifecycleRules:    &[]*awss3.LifecycleRule{{Expiration: awscdk.Duration_Days(jsii.Number(30))}},
+		LifecycleRules:    &[]*awss3.LifecycleRule{{Expiration: awscdk.Duration_Days(jsii.Number(90))}},
 		BlockPublicAccess: awss3.BlockPublicAccess_BLOCK_ALL(),
 		Encryption:        awss3.BucketEncryption_S3_MANAGED,
 		EnforceSSL:        jsii.Bool(true),

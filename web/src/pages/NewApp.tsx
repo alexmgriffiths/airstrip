@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../api/client'
 import type { Builder, Cpu, Meta, Plan, Repo, Replicas } from '../api/types'
@@ -297,6 +297,8 @@ export function Configure({
   const [planError, setPlanError] = useState<string | null>(null)
   const [planLoading, setPlanLoading] = useState(!plan)
   const set = <K extends keyof NewAppConfig>(k: K, v: NewAppConfig[K]) => onChange({ ...config, [k]: v })
+  // True once the user has flipped "Require sign-in" themselves.
+  const authTouched = useRef(false)
 
   // Run detection on entry and whenever the root folder settles; the plan fills the build fields.
   const rootDir = config.rootDir
@@ -410,12 +412,25 @@ export function Configure({
             </Field>
           </div>
 
-          <Switch checked={config.wantDatabase} onChange={(v) => set('wantDatabase', v)} label="Add a Postgres database" hint="A private database just for this app, handed to it as DATABASE_URL." />
+          <Switch
+            checked={config.wantDatabase}
+            onChange={(v) => {
+              // An app with its own data defaults to sign-in on. The user can
+              // still turn it off; an explicit choice is never overridden.
+              if (v && meta.authGating && !authTouched.current) onChange({ ...config, wantDatabase: true, requireAuth: true })
+              else set('wantDatabase', v)
+            }}
+            label="Add a Postgres database"
+            hint="A private database just for this app, handed to it as DATABASE_URL. Turns on sign-in unless you say otherwise."
+          />
 
           <Switch
             checked={config.requireAuth && meta.authGating}
             disabled={!meta.authGating}
-            onChange={(v) => set('requireAuth', v)}
+            onChange={(v) => {
+              authTouched.current = true
+              set('requireAuth', v)
+            }}
             label="Require sign-in"
             hint={
               meta.authGating

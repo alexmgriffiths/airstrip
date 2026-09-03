@@ -20,26 +20,31 @@ import (
 
 type ControlPlaneStackProps struct {
 	awscdk.StackProps
-	Core              config.CoreConfig
-	Vpc               awsec2.IVpc
-	Cluster           awsecs.ICluster
-	HttpsListener     awselasticloadbalancingv2.ApplicationListener
-	AlbSecurityGrp    awsec2.ISecurityGroup
-	DbSecurityGroupId string
-	DbSecretArn       string
-	DbHost            string
-	DbPort            string
-	BuildProject      string
-	BuildLogGroup     string
-	ImageTag          string
-	GitHubOrg         string
-	AllowedEmailDom   string
-	DexIssuer         string
-	DexClientID       string
+	Core               config.CoreConfig
+	Vpc                awsec2.IVpc
+	Cluster            awsecs.ICluster
+	HttpsListener      awselasticloadbalancingv2.ApplicationListener
+	AlbSecurityGrp     awsec2.ISecurityGroup
+	DbSecurityGroupId  string
+	DbSecretArn        string
+	DbHost             string
+	DbPort             string
+	BuildProject       string
+	BuildLogGroup      string
+	ImageTag           string
+	GitHubOrg          string
+	AllowedEmailDom    string
+	DexIssuer          string
+	DexClientID        string
 	DexClientSecretArn string
-	DexClientSecret   awssecretsmanager.ISecret
-	DexGRPCEndpoint   string
+	DexClientSecret    awssecretsmanager.ISecret
+	DexGRPCEndpoint    string
+	// DexSecurityGroupId is the broker task's SG; this stack adds the one
+	// gRPC ingress rule (from the control plane task) to it.
+	DexSecurityGroupId string
 }
+
+const dexGRPCPortForControlPlane = 5557
 
 type ControlPlaneStack struct {
 	awscdk.Stack
@@ -200,15 +205,25 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 	dbSg := awsec2.SecurityGroup_FromSecurityGroupId(stack, jsii.String("DbSg"), jsii.String(props.DbSecurityGroupId), &awsec2.SecurityGroupImportOptions{Mutable: jsii.Bool(true)})
 	dbSg.AddIngressRule(awsec2.Peer_SecurityGroupId(sg.SecurityGroupId(), nil), awsec2.Port_Tcp(jsii.Number(5432)), jsii.String("from control plane"), nil)
 
+	// Dex gRPC (client management) from the control plane only, same pattern.
+	// The API is plaintext and unauthenticated, so this rule is the whole
+	// access control; app tasks in the same VPC must not match it.
+	if props.DexSecurityGroupId != "" {
+		dexSg := awsec2.SecurityGroup_FromSecurityGroupId(stack, jsii.String("DexSg"), jsii.String(props.DexSecurityGroupId), &awsec2.SecurityGroupImportOptions{Mutable: jsii.Bool(true)})
+		dexSg.AddIngressRule(awsec2.Peer_SecurityGroupId(sg.SecurityGroupId(), nil), awsec2.Port_Tcp(jsii.Number(dexGRPCPortForControlPlane)), jsii.String("grpc from control plane"), nil)
+	}
+
 	service := awsecs.NewFargateService(stack, jsii.String("Service"), &awsecs.FargateServiceProps{
-		Cluster:                props.Cluster,
-		ServiceName:            jsii.String(core.AppName + "-control-plane"),
-		TaskDefinition:         taskDef,
-		DesiredCount:           jsii.Number(1),
-		SecurityGroups:         &[]awsec2.ISecurityGroup{sg},
-		VpcSubnets:             &awsec2.SubnetSelection{SubnetType: awsec2.SubnetType_PRIVATE_WITH_EGRESS},
-		CircuitBreaker:         &awsecs.DeploymentCircuitBreaker{Enable: jsii.Bool(true), Rollback: jsii.Bool(true)},
-		MinHealthyPercent:      jsii.Number(0),
+		Cluster:        props.Cluster,
+		ServiceName:    jsii.String(core.AppName + "-control-plane"),
+		TaskDefinition: taskDef,
+		DesiredCount:   jsii.Number(1),
+		SecurityGroups: &[]awsec2.ISecurityGroup{sg},
+		VpcSubnets:     &awsec2.SubnetSelection{SubnetType: awsec2.SubnetType_PRIVATE_WITH_EGRESS},
+		CircuitBreaker: &awsecs.DeploymentCircuitBreaker{Enable: jsii.Bool(true), Rollback: jsii.Bool(true)},
+		// Start the replacement before stopping the current task, so a roll
+		// (every push to main) does not take the UI and the webhook down.
+		MinHealthyPercent:      jsii.Number(100),
 		MaxHealthyPercent:      jsii.Number(200),
 		HealthCheckGracePeriod: awscdk.Duration_Seconds(jsii.Number(60)),
 		EnableExecuteCommand:   jsii.Bool(false),

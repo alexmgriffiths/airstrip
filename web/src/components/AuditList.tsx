@@ -65,7 +65,8 @@ export function describe(action: string): string {
 
 export function summarize(detail: Record<string, unknown>): string {
   return Object.entries(detail)
-    .filter(([, v]) => v !== null && v !== undefined && v !== '')
+    // The statement hash is for matching, not reading.
+    .filter(([k, v]) => k !== 'sqlSha256' && v !== null && v !== undefined && v !== '')
     .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
     .join(' · ')
 }

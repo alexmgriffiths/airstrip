@@ -18,7 +18,7 @@ path of least resistance now lands inside the controls instead of around them.
 | Onboarding | GitHub App installed on the `fufild` org. Users pick a repo in the UI; pushes to the default branch deploy automatically. |
 | Builds | Cloud Native Buildpacks in CodeBuild: Heroku's builder for dynamic apps (it installs `node_modules` in place, which Next.js/Turbopack requires), Paketo for static sites (nginx via its web-servers buildpack). A repo `Dockerfile` is honored verbatim. Railpack and Nixpacks were rejected as Railway projects. |
 | Deploy unit | One CloudFormation stack per app, synthesized by the control plane from a fixed template. Delete is one call and drift is visible. |
-| Storage | Opt-in private S3 bucket per app in its own stack, public access blocked, `S3_BUCKET` injected, task role scoped to that bucket. Retention is per app: 30/90/365 days or keep forever; a kept-forever bucket survives app deletion. |
+| Storage | Opt-in private S3 bucket per app in its own stack, public access blocked, versioned (old versions kept 30 days), `S3_BUCKET` injected, task role scoped to that bucket. Retention is per app: 30/90/365 days or keep forever; a kept-forever bucket survives app deletion. |
 | Data | One shared Postgres. An app that asks for a database gets its own `DATABASE` and `ROLE`; the URL is written to SSM. Redis is an opt-in sidecar inside the app's own task (`localhost:6379`, nothing shared, no persistence). |
 | Secrets | Only SSM SecureString under `/runway/sandbox/apps/{app}/*`. The control plane never stores values, only key names and who changed them. Task roles can read only their own prefix. |
 | Auth | Google SSO restricted to the `fufild.com` domain. `member` manages their own apps, `admin` sees everything. |
@@ -54,15 +54,15 @@ read-only to everything else. Publishes its outputs to SSM under
 
 | Stack | Contents |
 |---|---|
-| `runway-sandbox-network` | VPC 10.50.0.0/16, public / private / isolated subnets (ALB and RDS require two AZs; subnets are free), one NAT, free S3 gateway endpoint. No interface endpoints: measured traffic was a few MB/day, cents via NAT versus ~$7/AZ/month each. |
+| `runway-sandbox-network` | VPC 10.50.0.0/16, public / private / isolated subnets (ALB and RDS require two AZs; subnets are free), one NAT, free S3 gateway endpoint, VPC flow logs (all traffic) to CloudWatch for 30 days. No interface endpoints: measured traffic was a few MB/day, cents via NAT versus ~$7/AZ/month each. |
 | `runway-sandbox-platform` | ECS cluster `runway-sandbox` with Container Insights and FARGATE/FARGATE_SPOT capacity providers, Cloud Map namespace `runway-sandbox.local`. |
 | `runway-sandbox-cert` | Wildcard ACM certificate, DNS-validated, retained on delete. |
-| `runway-sandbox-edge` | Internet-facing ALB, HTTP→HTTPS redirect, HTTPS listener with the wildcard cert, TLS 1.3 policy, 404 default, access logs to S3. |
-| `runway-sandbox-data` | Postgres 16 `t4g.micro` in isolated subnets, encrypted, 7-day backups, deletion protection. Its security group has no rules of its own; consumers add ingress. |
+| `runway-sandbox-edge` | Internet-facing ALB with deletion protection, HTTP→HTTPS redirect, HTTPS listener with the wildcard cert, TLS 1.3 policy, 404 default, access logs to S3 for 90 days. |
+| `runway-sandbox-data` | Postgres 16 `t4g.micro`, Multi-AZ, in isolated subnets, encrypted, TLS required by the server, 14-day backups, final snapshot on delete, deletion protection, Postgres log exported to CloudWatch. Its security group has no rules of its own; consumers add ingress. |
 | `runway-sandbox-bastion` | `t4g.micro` AL2023 reachable only through SSM Session Manager, plus an IAM group for developers who need a DB tunnel. |
 | `runway-sandbox-oidc` | GitHub OIDC provider and `GitHubActions-runway-sandbox` role, trusted only by this repository's `main` branch. Used by `.github/workflows/deploy.yml`. |
 | `runway-sandbox-build` | One CodeBuild project (privileged, medium) with `builder/buildspec.yml` inlined at synth time, a role that can push to `runway/*` in ECR and read build tokens under `/runway/sandbox/build/tokens/*`, a two-week log group, and the `runway/control-plane` ECR repo (here so the image can be pushed before the service exists). |
-| `runway-sandbox-dex` | The self-hosted [Dex](https://dexidp.io) OIDC broker: a small Fargate service at `dex.sandbox.fufild.com` (listener rule priority 2) that federates to Google. It registers in Cloud Map so the control plane can reach its gRPC API in-VPC to manage the one `runway-apps` OAuth client. Its client secret is a retained Secrets Manager secret. Storage is in-memory; the control plane recreates the client on boot. The `runway/dex` ECR image is created and pushed by CI. |
+| `runway-sandbox-dex` | The self-hosted [Dex](https://dexidp.io) OIDC broker: a small Fargate service at `dex.sandbox.fufild.com` (listener rule priority 2) that federates to Google. It registers in Cloud Map so the control plane can reach its gRPC API in-VPC to manage the one `runway-apps` OAuth client; that API is plaintext and unauthenticated, so its security group admits only the control plane's task (app tasks in the same VPC cannot reach it). Its client secret is a retained Secrets Manager secret. Storage is in-memory; the control plane recreates the client on boot. The `runway/dex` ECR image is created and pushed by CI. |
 | `runway-sandbox-control-plane` | Fargate service at `runway.sandbox.fufild.com` (listener rule priority 1), execution role that reads `/runway/sandbox/control-plane/*`, the enumerated task role below, and the `runway-sandbox-app-stack-role` CloudFormation service role that per-app stacks run under. Reads the Dex client secret from Secrets Manager and reaches Dex over gRPC. |
 
 `infra/scripts/bootstrap-params.sh` creates the control plane's six SecureString parameters as placeholders and lets an admin set them.
@@ -187,8 +187,11 @@ enumerated rather than wildcarded:
 - Defaults 256 CPU / 512 MiB / 1 replica; ceilings 1024 / 2048 / 2.
 - Nothing in the account has a public IP except the ALB and NAT. RDS lives in isolated subnets.
 - Egress only via NAT. Ingress only via the ALB over HTTPS.
-- CloudWatch logs with fixed retention. ALB access logs to S3.
-- Every user action lands in `audit_log`.
+- CloudWatch logs with fixed retention. ALB access logs to S3. VPC flow logs.
+- Every user action lands in `audit_log`. SQL console statement text is kept for 90 days and then redacted from the row (the SHA-256 of the statement stays).
+- App storage buckets are versioned; a deleted or overwritten object can be recovered for 30 days.
+- Rolling deploys keep the current task running until the new one is healthy (control plane, Dex, and every app).
+- The production-readiness review and what is still open live in `docs/PRODUCTION-READINESS.md`.
 - The UI labels the stage ("sandbox" chip in the top bar). The "not for production data" banner was removed on 2026-09-02 pending a production-readiness review of the account.
 
 ## Naming

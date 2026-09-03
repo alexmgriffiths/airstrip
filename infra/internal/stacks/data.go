@@ -9,6 +9,7 @@ import (
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsrds"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
@@ -57,10 +58,24 @@ func NewDataStack(scope constructs.Construct, id string, props *DataStackProps) 
 		VpcSubnets:  &awsec2.SubnetSelection{SubnetType: awsec2.SubnetType_PRIVATE_ISOLATED},
 	})
 
+	engine := awsrds.DatabaseInstanceEngine_Postgres(&awsrds.PostgresInstanceEngineProps{
+		Version: awsrds.PostgresEngineVersion_VER_16(),
+	})
+
+	// Every client already asks for TLS (the control plane, the app URLs and
+	// the bastion all use sslmode=require); this makes the server refuse
+	// anything else, so a misconfigured client fails instead of going plain.
+	params := awsrds.NewParameterGroup(stack, jsii.String("DbParams"), &awsrds.ParameterGroupProps{
+		Engine:      engine,
+		Description: jsii.String("Shared Postgres: TLS required"),
+		Parameters: &map[string]*string{
+			"rds.force_ssl": jsii.String("1"),
+		},
+	})
+
 	instance := awsrds.NewDatabaseInstance(stack, jsii.String("Database"), &awsrds.DatabaseInstanceProps{
-		Engine: awsrds.DatabaseInstanceEngine_Postgres(&awsrds.PostgresInstanceEngineProps{
-			Version: awsrds.PostgresEngineVersion_VER_16(),
-		}),
+		Engine:              engine,
+		ParameterGroup:      params,
 		InstanceType:        awsec2.InstanceType_Of(awsec2.InstanceClass_T4G, awsec2.InstanceSize_MICRO),
 		Vpc:                 props.Vpc,
 		VpcSubnets:          &awsec2.SubnetSelection{SubnetType: awsec2.SubnetType_PRIVATE_ISOLATED},
@@ -72,11 +87,22 @@ func NewDataStack(scope constructs.Construct, id string, props *DataStackProps) 
 		Credentials: awsrds.Credentials_FromGeneratedSecret(jsii.String(props.Core.AppName+"_admin"), &awsrds.CredentialsBaseOptions{
 			SecretName: jsii.String(fmt.Sprintf("/%s/%s/db-credentials", props.Core.AppName, stage)),
 		}),
-		BackupRetention:    awscdk.Duration_Days(jsii.Number(7)),
-		DeletionProtection: jsii.Bool(true),
-		RemovalPolicy:      awscdk.RemovalPolicy_SNAPSHOT,
-		StorageEncrypted:   jsii.Bool(true),
-		MultiAz:            jsii.Bool(false),
+		// Production-readiness (2026-09-02): this one instance holds every
+		// app's data. Multi-AZ gives a synchronous standby and automatic
+		// failover (~+$15/mo on t4g.micro); the final snapshot on delete and
+		// deletion protection were already in place. Backups cover two weeks
+		// of point-in-time recovery. Postgres logs go to CloudWatch so failed
+		// logins and slow statements are visible without a bastion session.
+		BackupRetention:           awscdk.Duration_Days(jsii.Number(14)),
+		CopyTagsToSnapshot:        jsii.Bool(true),
+		DeletionProtection:        jsii.Bool(true),
+		RemovalPolicy:             awscdk.RemovalPolicy_SNAPSHOT,
+		StorageEncrypted:          jsii.Bool(true),
+		MultiAz:                   jsii.Bool(true),
+		CloudwatchLogsExports:     jsii.Strings("postgresql"),
+		CloudwatchLogsRetention:   awslogs.RetentionDays_ONE_MONTH,
+		AutoMinorVersionUpgrade:   jsii.Bool(true),
+		EnablePerformanceInsights: jsii.Bool(false), // not offered on t4g.micro
 	})
 
 	ssm := outputs.NewCoreSSM(props.Core)

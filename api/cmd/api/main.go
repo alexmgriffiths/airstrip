@@ -123,6 +123,9 @@ func main() {
 	// Re-assert the Dex OAuth client on a timer so a lone Dex restart (it uses
 	// in-memory storage) self-heals without a control-plane restart.
 	go dep.SyncAuthLoop(ctx, 2*time.Minute)
+	// Drop SQL console statement text from audit_log once it is older than
+	// store.AuditSQLRetention; the rest of the row stays.
+	go st.RunAuditRetention(ctx, logger, 6*time.Hour)
 
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,

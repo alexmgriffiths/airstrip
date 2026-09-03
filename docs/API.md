@@ -174,7 +174,7 @@ the type name says how to render them.
 |---|---|---|
 | GET | `/api/v1/apps/{name}/db/tables` | `Table[]` with columns. Row counts are planner estimates. |
 | GET | `/api/v1/apps/{name}/db/tables/{table}/rows?limit=50&offset=0&sort=col&dir=asc` | `{ table: Table, result: Result, offset }`. `{table}` is `schema.name` or just `name` (public). Max 500 rows. |
-| POST | `/api/v1/apps/{name}/db/query` | `{ "sql": "...", "write": false }` → `Result`. One statement. Read only unless `write`; 5 s statement timeout; 500 rows. Every run lands in the audit log as `db.query` or `db.write` with the statement text. Errors are `400` with the Postgres message. |
+| POST | `/api/v1/apps/{name}/db/query` | `{ "sql": "...", "write": false }` → `Result`. One statement. Read only unless `write`; 5 s statement timeout; 500 rows. Every run lands in the audit log as `db.query` or `db.write` with the statement text (`sql`, kept 90 days, then replaced by `sqlRedacted: true`) and its hash (`sqlSha256`, kept). Errors are `400` with the Postgres message. |
 
 ```ts
 type Column = { name: string; type: string; nullable: boolean; primaryKey: boolean };

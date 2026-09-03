@@ -5,6 +5,8 @@ package httpserver
 // what happened in the audit log, statement text included.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"path"
@@ -96,7 +98,11 @@ func (s *Server) handleDBQuery(w http.ResponseWriter, r *http.Request, app domai
 		return
 	}
 	res, qerr := dbview.Query(r.Context(), url, b.SQL, b.Write)
-	detail := map[string]any{"sql": truncate(b.SQL, 2000), "write": b.Write}
+	// The statement text is kept for store.AuditSQLRetention and then
+	// redacted (it can carry customer data in its literals). The hash stays,
+	// so a statement can still be matched against a later report.
+	sum := sha256.Sum256([]byte(b.SQL))
+	detail := map[string]any{"sql": truncate(b.SQL, 2000), "sqlSha256": hex.EncodeToString(sum[:]), "write": b.Write}
 	if qerr != nil {
 		detail["error"] = qerr.Error()
 	} else {

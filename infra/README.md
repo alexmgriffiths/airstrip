@@ -14,15 +14,15 @@ no Redis, no per-tenant placeholders, plus four new stacks (`oidc`,
 
 | Stack | Contents |
 |---|---|
-| `runway-sandbox-network` | VPC, public / private / isolated subnets, one NAT, S3 gateway endpoint. No interface endpoints (NAT carries the few MB/day of AWS API traffic) |
+| `runway-sandbox-network` | VPC, public / private / isolated subnets, one NAT, S3 gateway endpoint, flow logs (all traffic, CloudWatch, 30 days). No interface endpoints (NAT carries the few MB/day of AWS API traffic) |
 | `runway-sandbox-platform` | ECS cluster `runway-sandbox`, Cloud Map namespace |
 | `runway-sandbox-cert` | Wildcard ACM certificate for `sandbox.fufild.com` + `*.sandbox.fufild.com`, DNS-validated, retained on delete. Free. |
-| `runway-sandbox-edge` | Internet-facing ALB, HTTP→HTTPS, HTTPS listener with the imported `*.sandbox.fufild.com` cert, 404 default, access logs |
-| `runway-sandbox-data` | Postgres 16 `t4g.micro`, isolated subnets, encrypted, 7-day backups, deletion protection. SG has no ingress of its own |
+| `runway-sandbox-edge` | Internet-facing ALB (deletion-protected), HTTP→HTTPS, HTTPS listener with the imported `*.sandbox.fufild.com` cert, 404 default, access logs kept 90 days |
+| `runway-sandbox-data` | Postgres 16 `t4g.micro`, Multi-AZ, isolated subnets, encrypted, TLS required (`rds.force_ssl`), 14-day backups, final snapshot on delete, deletion protection, Postgres log to CloudWatch (30 days). SG has no ingress of its own |
 | `runway-sandbox-bastion` | AL2023 `t4g.micro`, SSM Session Manager only, developer IAM group for DB tunnels |
 | `runway-sandbox-oidc` | GitHub OIDC provider and `GitHubActions-runway-sandbox` role for this repo's CI |
 | `runway-sandbox-build` | CodeBuild project running `builder/buildspec.yml`, its role (push to `runway/*` ECR, read build tokens), log group, and the `runway/control-plane` ECR repo |
-| `runway-sandbox-dex` | Dex OIDC broker (Fargate) at `dex.sandbox.fufild.com` (rule priority 2), federating to Google. Cloud Map registered for in-VPC gRPC, a retained Secrets Manager client secret, in-memory storage. Its `runway/dex` ECR image is created and pushed by CI, not CDK |
+| `runway-sandbox-dex` | Dex OIDC broker (Fargate) at `dex.sandbox.fufild.com` (rule priority 2), federating to Google. Cloud Map registered for in-VPC gRPC (reachable only from the control plane's security group; the rule is added by the control-plane stack), a retained Secrets Manager client secret, in-memory storage. Its `runway/dex` ECR image is created and pushed by CI, not CDK |
 | `runway-sandbox-control-plane` | Fargate service at `runway.sandbox.fufild.com` (rule priority 1), enumerated task role, and the `runway-sandbox-app-stack-role` CloudFormation service role used for per-app stacks |
 
 `cdk deploy --all` orders them by their references.
@@ -83,7 +83,8 @@ Then:
 
 ## Cost floor
 
-Per account, always on: NAT (~$33/mo), RDS `t4g.micro` (~$15/mo), bastion
-(~$7/mo), ALB (~$22/mo), the control plane task (~$18/mo), the Dex broker task
-(~$9/mo at 256 CPU / 512 MiB): roughly $105/mo.
+Per account, always on: NAT (~$33/mo), RDS `t4g.micro` Multi-AZ (~$30/mo),
+bastion (~$7/mo), ALB (~$22/mo), the control plane task (~$18/mo), the Dex
+broker task (~$9/mo at 256 CPU / 512 MiB), flow logs and Postgres logs in
+CloudWatch (a few $/mo): roughly $125/mo.
 Apps run on Fargate Spot and add ~$3/mo each at 256 CPU / 512 MiB.
