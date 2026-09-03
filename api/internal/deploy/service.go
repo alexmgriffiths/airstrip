@@ -611,6 +611,12 @@ func (s *Service) CreateApp(ctx context.Context, actor domain.User, in CreateApp
 }
 
 func applyDefaults(app *domain.App) {
+	// A static site is served by nginx from the run image, which has no
+	// runtime for anything else; a start command (often left over from
+	// detection of a framework) would replace nginx and never come up.
+	if app.Builder == domain.BuilderStatic {
+		app.StartCommand = ""
+	}
 	if app.Port == 0 {
 		app.Port = domain.DefaultPort
 	}

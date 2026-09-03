@@ -89,7 +89,7 @@ phases:
             ;;
           buildpacks|static)
             # Procfile is the portable way to hand a start command to CNB.
-            if [[ -n "${START_COMMAND:-}" && ! -f "${CONTEXT}/Procfile" ]]; then
+            if [[ "${BUILDER}" == buildpacks && -n "${START_COMMAND:-}" && ! -f "${CONTEXT}/Procfile" ]]; then
               printf 'web: %s\n' "${START_COMMAND}" > "${CONTEXT}/Procfile"
             fi
             MIRROR="${IMAGE_REPO%%/*}/runway/mirror"
