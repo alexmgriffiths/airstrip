@@ -28,6 +28,14 @@ export function ScanReport({
   if (findings.length === 0 && !deployment.scanSummary) return null
   const blocked = deployment.scanPassed === false && deployment.buildStatus === 'failed'
   const blocking = findings.filter((f) => !f.allowed)
+  // Failed in the scan-or-push step with nothing read back: say where to look, no more.
+  if (blocked && findings.length === 0) {
+    return (
+      <Notice tone="error">
+        <b>Build failed at the scan or push step.</b> {deployment.scanSummary}
+      </Notice>
+    )
+  }
   return (
     <div className="scan stack">
       <Notice tone={blocked ? 'error' : 'warn'}>

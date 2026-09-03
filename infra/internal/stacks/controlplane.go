@@ -296,8 +296,13 @@ func newAppStackRole(stack awscdk.Stack, core config.CoreConfig) awsiam.Role {
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions: jsii.Strings(
 				"iam:CreateRole", "iam:DeleteRole", "iam:GetRole", "iam:UpdateRole",
+				"iam:UpdateRoleDescription", "iam:UpdateAssumeRolePolicy",
 				"iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:GetRolePolicy",
 				"iam:AttachRolePolicy", "iam:DetachRolePolicy",
+				// The AWS::IAM::Role handler reads a role back after every
+				// write (create, update, delete) with these; without them it
+				// retries until its timeout and the stack hangs in progress.
+				"iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListRoleTags",
 				"iam:TagRole", "iam:UntagRole", "iam:PassRole",
 			),
 			Resources: jsii.Strings(appRoleArn),

@@ -159,6 +159,22 @@ export const allowedScanDeployment = deployment({
   finishedAt: minutesAgo(60 * 80 - 3),
 })
 
+/** A build from before findings were recorded (or a push failure): failed at the scan step with nothing to show. */
+export const pushFailedDeployment = deployment({
+  number: 8,
+  status: 'failed',
+  commitSha: '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b',
+  commitMessage: 'Add storage upload',
+  buildStatus: 'failed',
+  rolloutStatus: 'skipped',
+  scanPassed: false,
+  scanSummary:
+    'The build stopped at the security scan or the image push, and no findings could be read back (builds from before findings were recorded, or a push failure). The Build log panel below has the scan table and the push output.',
+  stackEvent: 'The image could not be pushed after a clean security scan; the build log has the details',
+  startedAt: minutesAgo(60 * 90),
+  finishedAt: minutesAgo(60 * 90 - 5),
+})
+
 export const rolloutFailedDeployment = deployment({
   number: 11,
   status: 'failed',
@@ -198,6 +214,8 @@ export const deployments: Deployment[] = [
     startedAt: minutesAgo(60 * 70),
     finishedAt: minutesAgo(60 * 70 - 2),
   }),
+  allowedScanDeployment,
+  pushFailedDeployment,
 ]
 
 export const echo: App = {

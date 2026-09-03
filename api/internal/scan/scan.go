@@ -94,7 +94,7 @@ func Summary(findings []domain.ScanFinding, blocked bool) string {
 		return fmt.Sprintf("Security scan passed. %s allowed by an admin and reported below.", countOf(len(allowed), "finding"))
 	}
 	if len(block) == 0 {
-		return "The security scan blocked this build, but its findings could not be read from the build log. Open the build log for the scan table."
+		return "The build stopped at the security scan or the image push, and no findings could be read back (builds from before findings were recorded, or a push failure). The Build log panel below has the scan table and the push output."
 	}
 	var secrets, deps, os int
 	for _, f := range block {

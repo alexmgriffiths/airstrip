@@ -49,7 +49,7 @@ func TestSummaryWording(t *testing.T) {
 			t.Errorf("summary %q should contain %q", s, want)
 		}
 	}
-	if got := Summary(nil, true); !strings.Contains(got, "could not be read") {
+	if got := Summary(nil, true); !strings.Contains(got, "Build log panel below") {
 		t.Errorf("no findings but blocked: %q", got)
 	}
 	if got := Summary(nil, false); got != "" {

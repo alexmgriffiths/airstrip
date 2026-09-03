@@ -32,7 +32,7 @@ export const BlockedWithoutFindings: Story = {
     deployment: {
       ...fx.scanFailedDeployment,
       scanFindings: [],
-      scanSummary: 'The security scan blocked this build, but its findings could not be read from the build log. Open the build log for the scan table.',
+      scanSummary: 'The build stopped at the security scan or the image push, and no findings could be read back (builds from before findings were recorded, or a push failure). The Build log panel below has the scan table and the push output.',
     },
   },
 }
