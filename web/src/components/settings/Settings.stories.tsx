@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import * as fx from '../../fixtures'
 import { SideIndex } from '../../ui/SideIndex/SideIndex'
-import { AddOnsSection, BuildSection, DangerSection, GeneralSection, SignInSection, SizeSection, VariablesSection } from './Sections'
+import { AddOnsSection, BuildSection, DangerSection, GeneralSection, NotificationsSection, SignInSection, SizeSection, VariablesSection } from './Sections'
 import { SettingsCard } from './SettingsCard'
 
 const wait = () => new Promise<void>((r) => setTimeout(r, 700))
@@ -40,6 +40,7 @@ export const AddOnsAllAttached: Story = {
     />
   ),
 }
+export const Notifications: Story = { args: { id: 'x', title: '' }, render: () => <NotificationsSection app={fx.echo} configured onChange={wait} /> }
 export const Danger: Story = { args: { id: 'x', title: '' }, render: () => <DangerSection app={fx.echo} onDelete={wait} /> }
 
 const index = [

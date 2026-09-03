@@ -361,6 +361,35 @@ export function VariablesSection({
   )
 }
 
+// ---------- Notifications ----------
+
+export function NotificationsSection({ app, configured, onChange }: { app: App; configured: boolean; onChange: (on: boolean) => Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <SettingsCard
+      id="notifications"
+      title="Notifications"
+      description="Deployment updates for every app go to the sandbox Slack channel an admin set up: started, live, failed and rolled back, with the commit and phases."
+      note={configured ? 'The channel is configured under Admin.' : 'No Slack channel is configured yet; an admin can add one under Admin → Deploy notifications.'}
+    >
+      <Switch
+        checked={app.notify}
+        disabled={busy}
+        onChange={async (v) => {
+          setBusy(true)
+          try {
+            await onChange(v)
+          } finally {
+            setBusy(false)
+          }
+        }}
+        label="Post this app's deployments to Slack"
+        hint="Turn off for a noisy app; nothing else changes."
+      />
+    </SettingsCard>
+  )
+}
+
 // ---------- Add-ons ----------
 
 const RETENTION: { days: number; label: string }[] = [

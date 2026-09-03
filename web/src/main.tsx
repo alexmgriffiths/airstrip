@@ -13,6 +13,7 @@ import { NotFound } from './pages/NotFound'
 import { Database, DatabaseSchema, DatabaseTables } from './pages/app/Database'
 import { Deployments } from './pages/app/Deployments'
 import { Logs } from './pages/app/Logs'
+import { Metrics } from './pages/app/Metrics'
 import { Overview } from './pages/app/Overview'
 import { Settings } from './pages/app/Settings'
 import { Storage } from './pages/app/Storage'
@@ -39,6 +40,7 @@ const router = createBrowserRouter([
           { index: true, element: <Overview /> },
           { path: 'deployments', element: <Deployments /> },
           { path: 'logs', element: <Logs /> },
+          { path: 'metrics', element: <Metrics /> },
           {
             path: 'database',
             element: <Database />,

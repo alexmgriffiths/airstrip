@@ -20,6 +20,7 @@ type Store interface {
 	SetAppHasDatabase(ctx context.Context, id string, has bool) error
 	SetAppHasCache(ctx context.Context, id string, has bool) error
 	SetAppStorage(ctx context.Context, id string, has bool, retentionDays int) error
+	SetAppNotify(ctx context.Context, id string, on bool) error
 	DeleteApp(ctx context.Context, id string) error
 	ListApps(ctx context.Context, ownerID string) ([]domain.App, error)
 	ListAppsByStatus(ctx context.Context, status domain.AppStatus) ([]domain.App, error)
@@ -28,6 +29,7 @@ type Store interface {
 	HasInProgress(ctx context.Context, appID string) (bool, error)
 	LiveDeployment(ctx context.Context, appID string) (domain.Deployment, error)
 	ListInProgress(ctx context.Context) ([]domain.Deployment, error)
+	ListDeployments(ctx context.Context, appID string, limit int) ([]domain.Deployment, error)
 	UpdateDeployment(ctx context.Context, d domain.Deployment) error
 	SupersedeOthers(ctx context.Context, appID, liveID string) error
 

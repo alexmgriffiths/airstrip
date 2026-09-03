@@ -151,6 +151,18 @@ type Deployment = {
 | GET | `/api/v1/apps/{name}/audit` | `AuditEvent[]`, newest first. |
 | POST | `/api/v1/apps/{name}/cache/flush` | Empties Redis by restarting the app with the same image → `202 Deployment`. `409` without Redis. |
 
+### Metrics and notifications
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/apps/{name}/metrics?range=1h\|6h\|24h\|7d` | `{ range, periodSeconds, start, end, series: { cpu, memory, requests, errors5xx }, deployments }`. `cpu`/`memory` are percent of the task's allocation (ECS averages); `requests`/`errors5xx` are ALB counts per bucket. Each series is `{ t, v }[]`; `deployments` marks when each rollout went live. |
+| PUT | `/api/v1/apps/{name}/notify` | `{ "on": false }` opts the app out of deploy notifications → `App`. |
+| GET | `/api/v1/admin/notifications` | **admin**. `{ slackConfigured }`. The webhook itself is never returned. |
+| PUT | `/api/v1/admin/notifications/slack` | **admin**. `{ "webhookUrl": "https://hooks.slack.com/…" }` stores it in SSM; `""` removes it. |
+| POST | `/api/v1/admin/notifications/slack/test` | **admin**. Posts a hello → `204`; `409` when nothing is configured. |
+
+Notifications go to one sandbox-wide Slack webhook on deployment started, live, failed and rolled back, as a card with the commit, phases and links. `App.notify` (default true) turns them off per app.
+
 ### Database tab
 
 All require `hasDatabase`; `409` otherwise. The control plane connects with

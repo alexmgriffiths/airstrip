@@ -1,7 +1,8 @@
 import { Link } from 'react-router-dom'
 import { api } from '../../api/client'
-import type { App, AuditEvent } from '../../api/types'
+import type { App, AuditEvent, MetricsResult } from '../../api/types'
 import { AuditList } from '../../components/AuditList'
+import { MetricTiles } from '../../components/MetricTiles'
 import { dateTime, duration, relativeTime } from '../../lib/time'
 import { usePoll } from '../../lib/usePoll'
 import { Button } from '../../ui/Button/Button'
@@ -18,7 +19,8 @@ import './Overview.css'
 export function Overview() {
   const { app } = useApp()
   const audit = usePoll(() => api.appAudit(app.name), { deps: [app.name, app.updatedAt] })
-  return <OverviewBody app={app} audit={audit.data} auditError={audit.error} auditLoading={audit.loading} />
+  const metrics = usePoll(() => api.metrics(app.name, '1h'), { intervalMs: 60_000, active: true, deps: [app.name] })
+  return <OverviewBody app={app} audit={audit.data} auditError={audit.error} auditLoading={audit.loading} metrics={metrics.data} />
 }
 
 const cpuLabel: Record<number, string> = { 256: '¼ vCPU', 512: '½ vCPU', 1024: '1 vCPU' }
@@ -30,11 +32,13 @@ export function OverviewBody({
   audit,
   auditError,
   auditLoading,
+  metrics = null,
 }: {
   app: App
   audit: AuditEvent[] | null
   auditError?: string | null
   auditLoading?: boolean
+  metrics?: MetricsResult | null
 }) {
   const d = app.latestDeployment
   const base = `/apps/${app.name}`
@@ -43,6 +47,9 @@ export function OverviewBody({
   const showStepper = !d || !(isInProgress(d) || d.status === 'failed')
   return (
     <div className="overview">
+      <div className="overview__deploy">
+        <MetricTiles app={app} metrics={metrics} to={`${base}/metrics`} />
+      </div>
       <Card className="overview__deploy">
         <CardHeader
           title="Latest deployment"

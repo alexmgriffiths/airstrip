@@ -49,6 +49,7 @@ type Service struct {
 	log   *slog.Logger
 
 	authReady atomic.Bool // set once the Dex client exists; false means gating unavailable
+	webhook   webhookCache
 }
 
 // EnsureAuth prepares sign-in gating: it ensures the shared Dex OAuth client

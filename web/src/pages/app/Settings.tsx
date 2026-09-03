@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { api, ApiError } from '../../api/client'
 import type { UpdateApp } from '../../api/types'
-import { AddOnsSection, BuildSection, DangerSection, GeneralSection, SignInSection, SizeSection, VariablesSection } from '../../components/settings/Sections'
+import { AddOnsSection, BuildSection, DangerSection, GeneralSection, NotificationsSection, SignInSection, SizeSection, VariablesSection } from '../../components/settings/Sections'
 import { useSession } from '../../components/Session'
 import { usePoll } from '../../lib/usePoll'
 import { SideIndex } from '../../ui/SideIndex/SideIndex'
@@ -17,6 +17,7 @@ const index = [
   { id: 'size', label: 'Size and scale' },
   { id: 'variables', label: 'Variables' },
   { id: 'addons', label: 'Add-ons' },
+  { id: 'notifications', label: 'Notifications' },
   { id: 'danger', label: 'Delete', tone: 'danger' as const },
 ]
 
@@ -27,6 +28,7 @@ export function Settings() {
   const navigate = useNavigate()
   const { hash } = useLocation()
   const env = usePoll(() => api.env(app.name), { deps: [app.name] })
+  const notif = usePoll(api.adminNotifications, { deps: [] })
 
   // Arriving with #variables (from the Overview, or an old bookmark) scrolls there once the sections exist.
   useEffect(() => {
@@ -124,6 +126,19 @@ export function Settings() {
               await reloadApp()
             } catch (e) {
               fail(e, 'Could not change storage.')
+            }
+          }}
+        />
+        <NotificationsSection
+          app={app}
+          configured={!!notif.data?.slackConfigured}
+          onChange={async (on) => {
+            try {
+              await api.setNotify(app.name, on)
+              toast.notify(on ? 'Deployments will be posted to Slack.' : 'Deployments will not be posted for this app.')
+              await reloadApp()
+            } catch (e) {
+              fail(e, 'Could not change notifications.')
             }
           }}
         />

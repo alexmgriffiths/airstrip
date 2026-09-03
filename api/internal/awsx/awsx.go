@@ -16,12 +16,14 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	cfntypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	cwtypes "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	cbtypes "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
+	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
@@ -40,6 +42,7 @@ type Clients struct {
 	Auth    Auth
 	Buckets Buckets
 	Objects Objects
+	Metrics Metrics
 }
 
 // Load creates real clients from the default credential chain.
@@ -57,6 +60,7 @@ func Load(ctx context.Context, region string) (*Clients, error) {
 		Secrets: &secretClient{c: secretsmanager.NewFromConfig(cfg)},
 		Buckets: &bucketClient{c: s3.NewFromConfig(cfg)},
 		Objects: newObjectClient(s3.NewFromConfig(cfg)),
+		Metrics: &metricClient{cw: cloudwatch.NewFromConfig(cfg), ecs: ecs.NewFromConfig(cfg)},
 	}, nil
 }
 

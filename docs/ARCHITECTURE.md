@@ -98,7 +98,10 @@ attached, and an admin page (allowlist, users, audit). The Database tab
 connects with the app's own Postgres role and offers an audited SQL console;
 the Storage tab is an S3 browser using presigned URLs, so file bytes never
 pass through the control plane. Redis has no tab: it is a localhost sidecar,
-and "flush" is a restart. Talks only
+and "flush" is a restart. A Metrics tab (and last-hour tiles on Overview)
+reads ECS CPU/memory and ALB request/5xx counts from CloudWatch. Deployment
+events (started, live, failed, rolled back) post to one sandbox-wide Slack
+incoming webhook kept in SSM; apps can opt out. Talks only
 to `/api/v1` per `docs/API.md`. Hand-written CSS driven by one token file,
 light and dark, one runtime dependency (react-router) plus bundled Inter and
 JetBrains Mono. Every visual piece is a component under `web/src/ui` with a

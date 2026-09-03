@@ -49,6 +49,7 @@ function AdminInner() {
 
       <div className="stack stack--lg">
         <Allowlist />
+        <SlackNotifications />
 
         <Card>
           <CardHeader title="People" description="Anyone with a company Google account can sign in. Admins see every app and can change roles." />
@@ -110,6 +111,55 @@ function AdminInner() {
         </Card>
       </div>
     </div>
+  )
+}
+
+/** One sandbox-wide Slack incoming webhook. Write-only, like a variable. */
+function SlackNotifications() {
+  const toast = useToast()
+  const status = usePoll(api.adminNotifications)
+  const [url, setUrl] = useState('')
+  const [busy, setBusy] = useState<'save' | 'test' | 'remove' | null>(null)
+  const run = async (what: 'save' | 'test' | 'remove', fn: () => Promise<void>, ok: string) => {
+    setBusy(what)
+    try {
+      await fn()
+      toast.notify(ok)
+      setUrl('')
+      await status.reload()
+    } catch (e) {
+      toast.fail(e instanceof ApiError ? e.message : 'That did not work.')
+    } finally {
+      setBusy(null)
+    }
+  }
+  const configured = !!status.data?.slackConfigured
+  return (
+    <Card>
+      <CardHeader
+        title="Deploy notifications"
+        description="Every app's deployments are posted to one Slack channel: started, live, failed and rolled back. Apps can opt out in their Settings."
+        actions={configured ? <Chip tone="ok">Slack connected</Chip> : <Chip>Not configured</Chip>}
+      />
+      <CardBody className="stack">
+        <Field label="Slack incoming webhook URL" htmlFor="slack" hint="Create one in Slack under Apps → Incoming Webhooks. Stored encrypted; never shown again.">
+          <Input id="slack" mono value={url} onChange={(e) => setUrl(e.target.value)} placeholder={configured ? 'Paste a new URL to replace the current one' : 'https://hooks.slack.com/services/…'} autoComplete="off" spellCheck={false} style={{ maxWidth: 520 }} />
+        </Field>
+      </CardBody>
+      <CardFooter note={configured ? 'Send a test to confirm the channel.' : undefined}>
+        {configured && (
+          <ConfirmButton label="Remove" variant="ghost" question="Stop posting deployments to Slack?" onConfirm={() => run('remove', () => api.adminSetSlack('').then(() => {}), 'Slack notifications removed.')} />
+        )}
+        {configured && (
+          <Button size="sm" loading={busy === 'test'} onClick={() => void run('test', api.adminTestSlack, 'Test sent. Check the channel.')}>
+            Send a test
+          </Button>
+        )}
+        <Button size="sm" variant="primary" disabled={!url.trim()} loading={busy === 'save'} onClick={() => void run('save', () => api.adminSetSlack(url.trim()).then(() => {}), 'Slack connected.')}>
+          Save
+        </Button>
+      </CardFooter>
+    </Card>
   )
 }
 

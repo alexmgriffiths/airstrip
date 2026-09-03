@@ -63,6 +63,7 @@ function seed(): State {
 
 let state = seed()
 let nextAudit = 100
+let mockSlack = true
 
 function log(actor: string, action: string, appName: string | null, detail: Record<string, unknown> = {}) {
   state.audit.unshift({ id: nextAudit++, at: now(), actorEmail: actor, action, appName, detail })
@@ -242,6 +243,7 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       cpu: Number(b.cpu ?? 256) as App['cpu'],
       memoryMb: Number(b.memoryMb ?? 512),
       replicas: Number(b.replicas ?? 1) as App['replicas'],
+      notify: true,
       hasDatabase: !!b.wantDatabase,
       hasCache: false,
       requireAuth: !!b.requireAuth,
@@ -355,6 +357,15 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       return send(res, 200, a)
     }
     if (rest === 'audit') return send(res, 200, state.audit.filter((e) => e.appName === name))
+
+    // ---- metrics + notify
+    if (rest === 'metrics') return send(res, 200, fx.metricsFor((url.searchParams.get('range') as '1h') || '1h', name.length))
+    if (rest === 'notify' && m === 'PUT') {
+      const b = await body(req)
+      a.notify = !!b.on
+      log(state.me.email, 'notifications.app', name, { on: a.notify })
+      return send(res, 200, a)
+    }
 
     // ---- redis flush = restart with the same image
     if (rest === 'cache/flush' && m === 'POST') {
@@ -487,6 +498,16 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
 
   // ---- admin
   if (state.me.role !== 'admin' && p.startsWith('/api/v1/admin/')) return err(res, 403, 'Admins only.')
+  if (p === '/api/v1/admin/notifications' && m === 'GET') return send(res, 200, { slackConfigured: mockSlack })
+  if (p === '/api/v1/admin/notifications/slack' && m === 'PUT') {
+    const b = await body(req)
+    const u = String(b.webhookUrl ?? '').trim()
+    if (u && !u.startsWith('https://hooks.slack.com/')) return err(res, 400, 'that is not a Slack incoming webhook URL')
+    mockSlack = !!u
+    log(state.me.email, 'notifications.slack', null, { configured: mockSlack })
+    return send(res, 200, { slackConfigured: mockSlack })
+  }
+  if (p === '/api/v1/admin/notifications/slack/test' && m === 'POST') return mockSlack ? send(res, 204) : err(res, 409, 'no Slack webhook is configured')
   if (p === '/api/v1/admin/users') return send(res, 200, state.users)
   mm = p.match(/^\/api\/v1\/admin\/users\/(.+)$/)
   if (mm && m === 'PATCH') {

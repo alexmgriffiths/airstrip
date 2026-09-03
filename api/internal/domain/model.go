@@ -66,6 +66,7 @@ type App struct {
 
 	HasStorage           bool // a private S3 bucket exists for the app
 	StorageRetentionDays int  // objects expire after this many days; 0 = keep forever
+	Notify               bool // deployment events go to the sandbox Slack channel
 
 	Status    AppStatus
 	CreatedAt time.Time

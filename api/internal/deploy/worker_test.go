@@ -110,6 +110,14 @@ func (f *fakeStore) SetAppStorage(_ context.Context, id string, has bool, days i
 	f.apps[id] = a
 	return nil
 }
+func (f *fakeStore) SetAppNotify(_ context.Context, id string, on bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a := f.apps[id]
+	a.Notify = on
+	f.apps[id] = a
+	return nil
+}
 func (f *fakeStore) DeleteApp(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -181,6 +189,17 @@ func (f *fakeStore) ListInProgress(_ context.Context) ([]domain.Deployment, erro
 	var out []domain.Deployment
 	for _, d := range f.deps {
 		if d.FinishedAt == nil {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+func (f *fakeStore) ListDeployments(_ context.Context, appID string, limit int) ([]domain.Deployment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.Deployment
+	for _, d := range f.deps {
+		if d.AppID == appID {
 			out = append(out, d)
 		}
 	}

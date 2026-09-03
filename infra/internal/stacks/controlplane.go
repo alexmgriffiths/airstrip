@@ -449,6 +449,11 @@ func attachControlPlanePolicies(stack awscdk.Stack, role awsiam.Role, appStackRo
 			Actions:   jsii.Strings("logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams"),
 			Resources: jsii.Strings(appLogsArn, buildLogsArn),
 		}),
+		// Metrics tab: CloudWatch reads are not resource-scoped.
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("cloudwatch:GetMetricData"),
+			Resources: jsii.Strings("*"),
+		}),
 		// ECS status for the UI and rollout tracking.
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions:   jsii.Strings("ecs:DescribeServices", "ecs:DescribeTasks", "ecs:ListTasks", "ecs:DescribeTaskDefinition"),

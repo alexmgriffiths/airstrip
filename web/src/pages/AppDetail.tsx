@@ -81,6 +81,7 @@ export function AppDetail() {
           { to: base, label: 'Overview', end: true },
           { to: `${base}/deployments`, label: 'Deployments' },
           { to: `${base}/logs`, label: 'Logs' },
+          { to: `${base}/metrics`, label: 'Metrics' },
           // Database and Storage exist only while the add-on is attached.
           ...(app.hasDatabase ? [{ to: `${base}/database`, label: 'Database' }] : []),
           ...(app.hasStorage ? [{ to: `${base}/storage`, label: 'Storage' }] : []),

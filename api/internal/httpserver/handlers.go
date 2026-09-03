@@ -88,6 +88,7 @@ type appJSON struct {
 	HasStorage       bool            `json:"hasStorage"`
 	StorageRetention int             `json:"storageRetentionDays"`
 	StorageBucket    string          `json:"storageBucket,omitempty"`
+	Notify           bool            `json:"notify"`
 	Status           string          `json:"status"`
 	CreatedAt        time.Time       `json:"createdAt"`
 	UpdatedAt        time.Time       `json:"updatedAt"`
@@ -101,7 +102,7 @@ func (s *Server) toApp(r *http.Request, a domain.App) appJSON {
 		RepoID: a.RepoID, RepoFullName: a.RepoFullName, DefaultBranch: a.DefaultBranch, RootDir: a.RootDir,
 		Framework: a.Framework, Builder: string(a.Builder), BuildCommand: a.BuildCommand, StartCommand: a.StartCommand,
 		OutputDir: a.OutputDir, Port: a.Port, HealthPath: a.HealthPath, CPU: a.CPU, MemoryMB: a.MemoryMB,
-		Replicas: a.Replicas, HasDatabase: a.HasDatabase, HasCache: a.HasCache, RequireAuth: a.RequireAuth, HasStorage: a.HasStorage, StorageRetention: a.StorageRetentionDays, Status: string(a.Status), CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
+		Replicas: a.Replicas, HasDatabase: a.HasDatabase, HasCache: a.HasCache, RequireAuth: a.RequireAuth, HasStorage: a.HasStorage, StorageRetention: a.StorageRetentionDays, Notify: a.Notify, Status: string(a.Status), CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
 	}
 	if a.HasStorage {
 		j.StorageBucket = stacktemplate.BucketName(s.cfg.PlatformName, a.Name, s.cfg.AWSAccountID)

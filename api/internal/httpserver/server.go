@@ -131,6 +131,8 @@ func (s *Server) routes() {
 	m.Handle("POST /api/v1/apps/{name}/storage/folders", user(s.withApp(s.handleStorageFolder)))
 	m.Handle("POST /api/v1/apps/{name}/storage/delete", user(s.withApp(s.handleStorageDelete)))
 	m.Handle("POST /api/v1/apps/{name}/cache/flush", user(s.withApp(s.handleCacheFlush)))
+	m.Handle("GET /api/v1/apps/{name}/metrics", user(s.withApp(s.handleMetrics)))
+	m.Handle("PUT /api/v1/apps/{name}/notify", user(s.withApp(s.handleSetNotify)))
 
 	m.Handle("GET /api/v1/admin/users", admin(s.handleAdminUsers))
 	m.Handle("PATCH /api/v1/admin/users/{id}", admin(s.handleAdminSetRole))
@@ -138,6 +140,9 @@ func (s *Server) routes() {
 	m.Handle("GET /api/v1/admin/allowlist", admin(s.handleAdminAllowlist))
 	m.Handle("POST /api/v1/admin/allowlist", admin(s.handleAdminAddAllow))
 	m.Handle("DELETE /api/v1/admin/allowlist/{pattern}", admin(s.handleAdminRemoveAllow))
+	m.Handle("GET /api/v1/admin/notifications", admin(s.handleAdminNotifications))
+	m.Handle("PUT /api/v1/admin/notifications/slack", admin(s.handleAdminSetSlack))
+	m.Handle("POST /api/v1/admin/notifications/slack/test", admin(s.handleAdminTestSlack))
 
 	// GitHub App one-click setup (admin).
 	m.Handle("GET /setup/github", admin(s.setup.start))

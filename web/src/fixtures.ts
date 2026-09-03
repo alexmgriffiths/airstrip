@@ -2,7 +2,7 @@
 // and taken from the two apps that actually run on the sandbox, so stories
 // show what the platform looks like rather than lorem ipsum.
 
-import type { AllowRule, App, AuditEvent, DbResult, DbTable, Deployment, EnvVar, LogLine, Meta, Plan, Repo, StorageObject, User } from './api/types.ts'
+import type { AllowRule, App, AuditEvent, DbResult, DbTable, Deployment, EnvVar, LogLine, Meta, MetricRangeName, MetricsResult, Plan, Repo, StorageObject, User } from './api/types.ts'
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 
@@ -145,6 +145,7 @@ export const echo: App = {
   requireAuth: true,
   hasStorage: false,
   storageRetentionDays: 0,
+  notify: true,
   status: 'active',
   createdAt: minutesAgo(60 * 24 * 6),
   updatedAt: minutesAgo(122),
@@ -384,3 +385,38 @@ export const storageObjects: StorageObject[] = [
   { key: 'exports/2026-09.json', size: 2_003_320, lastModified: minutesAgo(60 * 24 * 1), etag: 'a7a7a7', contentType: 'application/json' },
   { key: 'README.md', size: 1_204, lastModified: minutesAgo(60 * 24 * 6), etag: '111111', contentType: 'text/markdown' },
 ]
+
+// --- Metrics ----------------------------------------------------------------
+
+const RANGES: Record<MetricRangeName, { length: number; period: number }> = {
+  '1h': { length: 3600, period: 60 },
+  '6h': { length: 6 * 3600, period: 300 },
+  '24h': { length: 24 * 3600, period: 900 },
+  '7d': { length: 7 * 24 * 3600, period: 3600 },
+}
+
+/** Deterministic, plausible-looking series for one range. */
+export function metricsFor(range: MetricRangeName, seed = 7): MetricsResult {
+  const { length, period } = RANGES[range]
+  const end = Math.floor(Date.now() / 60_000) * 60_000
+  const start = end - length * 1000
+  const n = Math.floor(length / period)
+  const wave = (i: number, k: number) => 0.5 + 0.5 * Math.sin((i + seed) / k)
+  const pt = (i: number, v: number) => ({ t: new Date(start + i * period * 1000).toISOString(), v: Math.round(v * 100) / 100 })
+  return {
+    range,
+    periodSeconds: period,
+    start: new Date(start).toISOString(),
+    end: new Date(end).toISOString(),
+    series: {
+      cpu: Array.from({ length: n }, (_, i) => pt(i, 6 + 30 * wave(i, 5) * wave(i, 13))),
+      memory: Array.from({ length: n }, (_, i) => pt(i, 38 + 6 * wave(i, 40))),
+      requests: Array.from({ length: n }, (_, i) => pt(i, Math.round((period / 60) * (4 + 40 * wave(i, 7) * wave(i, 3))))),
+      errors5xx: Array.from({ length: n }, (_, i) => pt(i, i % 17 === 4 ? Math.round(1 + 3 * wave(i, 2)) : 0)),
+    },
+    deployments: [
+      { number: 14, at: new Date(end - length * 1000 * 0.62).toISOString(), status: 'superseded' },
+      { number: 15, at: new Date(end - length * 1000 * 0.2).toISOString(), status: 'live' },
+    ],
+  }
+}

@@ -102,6 +102,7 @@ export type App = {
   hasStorage: boolean
   storageRetentionDays: number
   storageBucket?: string
+  notify: boolean
   status: AppStatus
   createdAt: string
   updatedAt: string
@@ -177,3 +178,18 @@ export type DbRowsPage = { table: DbTable; result: DbResult; offset: number }
 export type StorageObject = { key: string; size: number; lastModified: string; etag: string; contentType?: string }
 export type StorageListing = { bucket: string; prefix: string; prefixes: string[]; objects: StorageObject[]; nextToken: string }
 export type Presigned = { url: string; method: 'GET' | 'PUT'; expiresAt: string }
+
+// --- Metrics and notifications ---------------------------------------------
+
+export type MetricRangeName = '1h' | '6h' | '24h' | '7d'
+export type MetricPoint = { t: string; v: number }
+export type MetricMarker = { number: number; at: string; status: string }
+export type MetricsResult = {
+  range: MetricRangeName
+  periodSeconds: number
+  start: string
+  end: string
+  series: { cpu: MetricPoint[]; memory: MetricPoint[]; requests: MetricPoint[]; errors5xx: MetricPoint[] }
+  deployments: MetricMarker[]
+}
+export type NotificationsStatus = { slackConfigured: boolean }

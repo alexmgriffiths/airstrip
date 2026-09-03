@@ -10,6 +10,7 @@ import (
 	"runway/api/internal/awsx"
 	"runway/api/internal/detect"
 	"runway/api/internal/domain"
+	"runway/api/internal/notify"
 	"runway/api/internal/stacktemplate"
 	"runway/api/internal/store"
 )
@@ -104,6 +105,9 @@ func (s *Service) fail(ctx context.Context, d domain.Deployment, reason string) 
 	d.FinishedAt = &now
 	s.log.Warn("deployment failed", "deployment", d.ID, "reason", reason)
 	_ = s.aws.SSM.Delete(ctx, s.tokenParam(d))
+	if app, err := s.store.GetAppByID(ctx, d.AppID); err == nil {
+		s.notifyDeployment(ctx, app, d, notify.EventFailed, reason)
+	}
 	return s.store.UpdateDeployment(ctx, d)
 }
 
@@ -143,6 +147,7 @@ func (s *Service) startBuild(ctx context.Context, app domain.App, d domain.Deplo
 	d.BuildStatus = domain.PhaseRunning
 	d.StackEvent = "Building"
 	s.log.Info("build started", "app", app.Name, "deployment", d.Number, "build", buildID)
+	s.notifyDeployment(ctx, app, d, notify.EventStarted, "")
 	return s.store.UpdateDeployment(ctx, d)
 }
 
@@ -218,6 +223,13 @@ func (s *Service) spec(app domain.App, imageURI string, keys []string) stacktemp
 }
 
 func (s *Service) startRollout(ctx context.Context, app domain.App, d domain.Deployment) error {
+	if d.BuildStatus == domain.PhaseSkipped {
+		ev := notify.EventStarted
+		if d.Trigger == domain.TriggerRollback {
+			ev = notify.EventRolledBack
+		}
+		s.notifyDeployment(ctx, app, d, ev, "")
+	}
 	if d.ImageURI == "" {
 		return s.fail(ctx, d, "no image to deploy")
 	}
@@ -300,6 +312,7 @@ func (s *Service) finishRollout(ctx context.Context, app domain.App, d domain.De
 		_ = s.store.SetAppStatus(ctx, app.ID, domain.AppStatusActive)
 	}
 	s.log.Info("deployment live", "app", app.Name, "deployment", d.Number, "url", s.AppURL(app))
+	s.notifyDeployment(ctx, app, d, notify.EventLive, "")
 	return nil
 }
 
