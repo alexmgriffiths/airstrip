@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import type { App, MetricPoint, MetricsResult } from '../api/types'
 import { BarChart } from '../ui/BarChart/BarChart'
+import { LineChart } from '../ui/LineChart/LineChart'
 import './MetricTiles.css'
 
 const cpuLabel: Record<number, string> = { 256: '¼ vCPU', 512: '½ vCPU', 1024: '1 vCPU' }
@@ -19,7 +20,9 @@ export function MetricTiles({ app, metrics, to }: { app: App; metrics: MetricsRe
       <span className="mtile__l">{label}</span>
       <span className={`mtile__n${tone ? ` is-${tone}` : ''}`}>{value}</span>
       <span className="mtile__d">{detail}</span>
-      <span className="mtile__spark">{pts && pts.length > 0 ? <BarChart points={pts} compact height={26} max={label === 'Requests' ? undefined : 100} /> : <span className="mtile__nodata">no data yet</span>}</span>
+      <span className="mtile__spark">
+        {!pts || pts.length === 0 ? <span className="mtile__nodata">no data yet</span> : label === 'Requests' ? <BarChart points={pts} compact height={26} /> : <LineChart points={pts} compact height={26} max={100} />}
+      </span>
     </Link>
   )
   return (

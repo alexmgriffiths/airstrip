@@ -3,6 +3,7 @@ import { api } from '../../api/client'
 import type { MetricRangeName, MetricsResult } from '../../api/types'
 import { usePoll } from '../../lib/usePoll'
 import { BarChart } from '../../ui/BarChart/BarChart'
+import { LineChart } from '../../ui/LineChart/LineChart'
 import { Card, CardBody, CardHeader } from '../../ui/Card/Card'
 import { ErrorNote, Loading } from '../../ui/Feedback/Feedback'
 import { SegmentedControl } from '../../ui/SegmentedControl/SegmentedControl'
@@ -49,13 +50,13 @@ export function MetricsCharts({ metrics, cpu, memoryMb }: { metrics: MetricsResu
       <Card>
         <CardHeader title="CPU" description={`Percent of ${cpuLabel[cpu] ?? cpu}, averaged per bucket.`} actions={c && <span className="small dim">avg {Math.round(c.avg)}% · max {Math.round(c.max)}%</span>} />
         <CardBody>
-          <BarChart points={s.cpu} markers={metrics.deployments} max={100} unit="%" />
+          <LineChart points={s.cpu} markers={metrics.deployments} max={100} unit="%" />
         </CardBody>
       </Card>
       <Card>
         <CardHeader title="Memory" description={`Percent of ${memoryMb} MB, averaged per bucket.`} actions={mem && <span className="small dim">avg {Math.round((mem.avg / 100) * memoryMb)} MB · max {Math.round((mem.max / 100) * memoryMb)} MB</span>} />
         <CardBody>
-          <BarChart points={s.memory} markers={metrics.deployments} max={100} unit="%" />
+          <LineChart points={s.memory} markers={metrics.deployments} max={100} unit="%" />
         </CardBody>
       </Card>
       <Card>
