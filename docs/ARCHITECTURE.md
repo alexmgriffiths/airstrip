@@ -130,7 +130,9 @@ flight.
 
 `buildspec.yml` clones the exact commit with a one-hour installation token
 (read from SSM, never a plaintext env var), builds with `docker build` or
-`pack build`, runs Trivy with HIGH/CRITICAL as a hard failure, and pushes to
+`pack build` (builders and run images from the ECR mirror `runway/mirror`,
+refreshed weekly by `.github/workflows/mirror.yml`, so no build ever pulls
+from Docker Hub and its anonymous rate limit), runs Trivy with HIGH/CRITICAL as a hard failure, and pushes to
 ECR tagged with the commit sha. The control plane resolves the digest from
 ECR afterwards. `local-build.sh` reproduces the build phase on a laptop.
 

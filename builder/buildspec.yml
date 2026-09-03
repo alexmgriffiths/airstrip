@@ -26,8 +26,14 @@ env:
     # installs node_modules in place, which Next.js/Turbopack requires, and
     # runs the package.json "build" script automatically. Static sites use
     # Paketo for its nginx web-servers buildpack.
-    HEROKU_BUILDER: "heroku/builder:24"
-    PAKETO_BUILDER: "paketobuildpacks/builder-jammy-base:latest"
+    # Builders and their run images come from our ECR mirror, never Docker Hub
+    # at build time: CodeBuild shares egress IPs with all of AWS and hits the
+    # anonymous pull limit. .github/workflows/mirror.yml refreshes the mirror
+    # weekly; the tags below are the mirror's tags.
+    HEROKU_BUILDER: "heroku-builder-24"
+    HEROKU_RUN: "heroku-run-24"
+    PAKETO_BUILDER: "paketo-builder-jammy-base"
+    PAKETO_RUN: "paketo-run-jammy-base"
     IMAGE_PORT: "8080"
 
 phases:
@@ -77,10 +83,13 @@ phases:
             if [[ -n "${START_COMMAND:-}" && ! -f "${CONTEXT}/Procfile" ]]; then
               printf 'web: %s\n' "${START_COMMAND}" > "${CONTEXT}/Procfile"
             fi
-            BUILDER_IMAGE="${HEROKU_BUILDER}"
+            MIRROR="${IMAGE_REPO%%/*}/runway/mirror"
+            BUILDER_IMAGE="${MIRROR}:${HEROKU_BUILDER}"
+            RUN_IMAGE="${MIRROR}:${HEROKU_RUN}"
             PACK_ENV_ARGS=()
             if [[ "${BUILDER}" == static ]]; then
-              BUILDER_IMAGE="${PAKETO_BUILDER}"
+              BUILDER_IMAGE="${MIRROR}:${PAKETO_BUILDER}"
+              RUN_IMAGE="${MIRROR}:${PAKETO_RUN}"
               # Forward every BP_* variable the control plane set.
               while IFS='=' read -r k v; do
                 [[ "$k" == BP_* ]] && PACK_ENV_ARGS+=(--env "$k=$v")
@@ -89,6 +98,7 @@ phases:
             pack build "${IMAGE_TAG}" \
               --path "${CONTEXT}" \
               --builder "${BUILDER_IMAGE}" \
+              --run-image "${RUN_IMAGE}" \
               --trust-builder \
               --pull-policy if-not-present \
               --env "PORT=${IMAGE_PORT}" \

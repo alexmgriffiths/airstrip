@@ -39,8 +39,10 @@ type BuildStack struct {
 // The project has no source of its own: the control plane starts each build
 // with environment overrides (repo, commit, builder, image repo) and the
 // buildspec clones the commit using a short-lived GitHub installation token
-// it reads from SSM. Builds run outside the VPC so they can reach GitHub and
-// Docker Hub without going through the NAT.
+// it reads from SSM. Builds run outside the VPC so they can reach GitHub
+// without going through the NAT. Builder and run images come from the ECR
+// repo runway/mirror (kept fresh by .github/workflows/mirror.yml), never
+// Docker Hub, whose anonymous pull limit CodeBuild's shared egress trips.
 func NewBuildStack(scope constructs.Construct, id string, props *BuildStackProps) *BuildStack {
 	stack := awscdk.NewStack(scope, jsii.String(id), &props.StackProps)
 	ssm := outputs.NewCoreSSM(props.Core)

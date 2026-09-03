@@ -1,0 +1,58 @@
+# Mirrors the buildpack builders and their run images from Docker Hub into
+# ECR, so app builds never pull from Docker Hub (CodeBuild shares egress IPs
+# with all of AWS and hits the anonymous pull limit). Weekly, on demand, and
+# whenever this file changes. builder/buildspec.yml reads from runway/mirror.
+name: mirror-builders
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/mirror.yml]
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: mirror-builders
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  ROLE_ARN: arn:aws:iam::${{ vars.SANDBOX_AWS_ACCOUNT_ID }}:role/GitHubActions-runway-sandbox
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    environment: sandbox
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Mirror builders and run images
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          aws ecr describe-repositories --repository-names runway/mirror >/dev/null 2>&1 \
+            || aws ecr create-repository --repository-name runway/mirror \
+                 --image-tag-mutability MUTABLE --image-scanning-configuration scanOnPush=false >/dev/null
+          MIRROR="$REGISTRY/runway/mirror"
+          # source image => mirror tag (must match builder/buildspec.yml)
+          for pair in \
+            "heroku/builder:24=heroku-builder-24" \
+            "heroku/heroku:24=heroku-run-24" \
+            "paketobuildpacks/builder-jammy-base:latest=paketo-builder-jammy-base" \
+            "paketobuildpacks/run-jammy-base:latest=paketo-run-jammy-base"; do
+            src="${pair%%=*}"; tag="${pair##*=}"
+            echo "== $src -> $MIRROR:$tag"
+            docker pull --platform linux/amd64 "$src"
+            docker tag "$src" "$MIRROR:$tag"
+            docker push "$MIRROR:$tag"
+          done
