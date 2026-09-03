@@ -1,25 +1,29 @@
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import type { App } from '../../api/types'
 import { relativeTime } from '../../lib/time'
 import { Chip } from '../Chip/Chip'
+import { CommitLink } from '../GitHubLink/GitHubLink'
 import { FrameworkGlyph } from '../Identity/Identity'
 import { Status } from '../Status/Status'
 import './AppCard.css'
 
 /**
  * One app on the board: glyph, name, address, last commit, status and
- * recency. The whole card is the link; the address is a second link that
- * opens the app itself.
+ * recency. The name is the real link and is stretched over the whole card;
+ * the address and the commit are separate links that open GitHub or the app.
  */
 export function AppCard({ app, showOwner }: { app: App; showOwner?: boolean }) {
   const d = app.latestDeployment
   const host = app.url.replace(/^https?:\/\//, '')
+  const navigate = useNavigate()
   return (
-    <Link to={`/apps/${app.name}`} className="appcard" aria-label={`${app.name}, ${d ? d.status : 'not deployed'}`}>
+    <div className="appcard" onClick={() => navigate(`/apps/${app.name}`)}>
       <div className="appcard__top">
         <FrameworkGlyph framework={app.framework} />
         <div className="appcard__id">
-          <span className="appcard__name">{app.name}</span>
+          <Link to={`/apps/${app.name}`} className="appcard__name appcard__stretch" aria-label={`${app.name}, ${d ? d.status : 'not deployed'}`} onClick={(e) => e.stopPropagation()}>
+            {app.name}
+          </Link>
           <a
             className="appcard__host"
             href={app.url}
@@ -39,7 +43,9 @@ export function AppCard({ app, showOwner }: { app: App; showOwner?: boolean }) {
         {d ? (
           <>
             <span className="appcard__msg">{d.commitMessage || 'No commit message'}</span>
-            <span className="appcard__sha mono">{d.commitSha.slice(0, 7)}</span>
+            <span className="appcard__sha">
+              <CommitLink repo={app.repoFullName} sha={d.commitSha} />
+            </span>
           </>
         ) : (
           <span className="dim">Waiting for the first deployment.</span>
@@ -52,6 +58,6 @@ export function AppCard({ app, showOwner }: { app: App; showOwner?: boolean }) {
           {relativeTime(d?.finishedAt ?? d?.startedAt ?? app.updatedAt)}
         </span>
       </div>
-    </Link>
+    </div>
   )
 }

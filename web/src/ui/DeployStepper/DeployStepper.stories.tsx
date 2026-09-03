@@ -21,6 +21,7 @@ export const RolloutFailed: Story = { args: { deployment: fx.rolloutFailedDeploy
 export const BuildFailed: Story = { args: { deployment: { ...fx.scanFailedDeployment, scanPassed: null } } }
 export const Superseded: Story = { args: { deployment: fx.deployments[2] } }
 export const NotDeployed: Story = { args: { deployment: null } }
+export const ImageReuse: Story = { args: { deployment: { ...fx.liveDeployment, number: 5, buildStatus: 'skipped', scanPassed: null, commitMessage: 'Apply environment change' } } }
 export const Compact: Story = { args: { deployment: fx.deployingDeployment, compact: true } }
 
 export const EveryState: Story = {

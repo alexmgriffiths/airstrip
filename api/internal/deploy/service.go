@@ -24,9 +24,11 @@ import (
 )
 
 var (
-	ErrAWSUnavailable  = errors.New("deployments are not available: AWS is not configured on this control plane")
-	ErrGitHubMissing   = errors.New("the GitHub App is not configured yet; an admin needs to finish setup")
-	ErrBusy            = errors.New("a deployment is already in progress for this app")
+	ErrAWSUnavailable = errors.New("deployments are not available: AWS is not configured on this control plane")
+	ErrGitHubMissing  = errors.New("the GitHub App is not configured yet; an admin needs to finish setup")
+	ErrBusy           = errors.New("a deployment is already in progress for this app")
+	// ErrNotAttached: the add-on the request needs is not on this app.
+	ErrNotAttached     = errors.New("that add-on is not attached to this app")
 	ErrNoImage         = errors.New("that deployment never produced an image")
 	ErrRepoNotAllowed  = errors.New("this repository is not on the allowlist; an admin can add it under Admin → Deployable repositories")
 	ErrAuthUnavailable = errors.New("sign-in gating is not configured on this platform yet")
@@ -584,6 +586,70 @@ func (s *Service) ProvisionDatabase(ctx context.Context, actor domain.User, app 
 	return s.store.GetAppByID(ctx, app.ID)
 }
 
+// DatabaseURL is the app's own connection string, read back from SSM. The
+// Database tab connects with it so it can see exactly what the app sees.
+func (s *Service) DatabaseURL(ctx context.Context, app domain.App) (string, error) {
+	if s.aws == nil {
+		return "", ErrAWSUnavailable
+	}
+	if !app.HasDatabase {
+		return "", ErrNotAttached
+	}
+	url, err := s.aws.SSM.GetSecure(ctx, s.paramPrefix(app)+"/DATABASE_URL")
+	if errors.Is(err, awsx.ErrNotFound) {
+		return "", ErrNotAttached
+	}
+	return url, err
+}
+
+// Bucket is the app's bucket name, or ErrNotAttached without storage.
+func (s *Service) Bucket(app domain.App) (string, error) {
+	if s.aws == nil {
+		return "", ErrAWSUnavailable
+	}
+	if !app.HasStorage {
+		return "", ErrNotAttached
+	}
+	return stacktemplate.BucketName(s.cfg.PlatformName, app.Name, s.cfg.AWSAccountID), nil
+}
+
+// Objects exposes the S3 object client for the Storage tab.
+func (s *Service) Objects() awsx.Objects {
+	if s.aws == nil {
+		return nil
+	}
+	return s.aws.Objects
+}
+
+// Audit lets handlers record actions that happen outside the service.
+func (s *Service) Audit(ctx context.Context, actor domain.User, action string, app *domain.App, detail map[string]any) {
+	s.audit(ctx, actor, action, app, detail)
+}
+
+// FlushCache empties Redis. The sidecar has no persistence and lives inside
+// the app's task, so a rolling restart with the same image is the flush.
+func (s *Service) FlushCache(ctx context.Context, actor domain.User, app domain.App) (domain.Deployment, error) {
+	if s.aws == nil {
+		return domain.Deployment{}, ErrAWSUnavailable
+	}
+	if !app.HasCache {
+		return domain.Deployment{}, ErrNotAttached
+	}
+	live, err := s.store.LiveDeployment(ctx, app.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return domain.Deployment{}, ErrNoImage
+	}
+	if err != nil {
+		return domain.Deployment{}, err
+	}
+	d, err := s.Trigger(ctx, app, domain.TriggerManual, actor.Email, live.CommitSHA, "Flush Redis (restart)", live.ImageURI)
+	if err != nil {
+		return domain.Deployment{}, err
+	}
+	s.audit(ctx, actor, "cache.flush", &app, map[string]any{"deployment": d.Number})
+	return d, nil
+}
+
 // --- cache -------------------------------------------------------------------
 
 // SetCache turns the Redis sidecar on or off and redeploys so the task
@@ -786,7 +852,12 @@ func (s *Service) RuntimeLogs(ctx context.Context, app domain.App, since time.Ti
 	if limit <= 0 || limit > 1000 {
 		limit = 200
 	}
-	return s.aws.Logs.Filter(ctx, "/ecs/"+s.cfg.PlatformName+"/"+app.Name, "app/", since, limit)
+	group := "/ecs/" + s.cfg.PlatformName + "/" + app.Name
+	if since.IsZero() {
+		// First load: the newest lines, not the oldest in retention.
+		return s.aws.Logs.Latest(ctx, group, "app/", limit)
+	}
+	return s.aws.Logs.Filter(ctx, group, "app/", since, limit)
 }
 
 // NewProvisioner builds the database provisioner from config: the admin

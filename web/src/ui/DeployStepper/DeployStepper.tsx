@@ -1,7 +1,7 @@
 import type { Deployment } from '../../api/types'
 import './DeployStepper.css'
 
-export type StepState = 'pending' | 'done' | 'now' | 'bad' | 'muted'
+export type StepState = 'pending' | 'done' | 'now' | 'bad' | 'muted' | 'skipped'
 
 export type Step = { label: string; state: StepState; detail?: string }
 
@@ -22,6 +22,13 @@ export function stepsFor(d: Deployment | null | undefined): Step[] {
   const set = (i: number, s: StepState, detail?: string) => {
     base[i] = { ...base[i], state: s, detail }
   }
+  // Image reuse (rollback, settings redeploy, flush): no build, no scan.
+  const skip = d.buildStatus === 'skipped'
+  const markSkipped = () => {
+    if (!skip) return
+    set(1, 'skipped', 'Build skipped')
+    set(2, 'skipped', 'Scan skipped')
+  }
   switch (d.status) {
     case 'queued':
       set(0, 'now')
@@ -35,12 +42,15 @@ export function stepsFor(d: Deployment | null | undefined): Step[] {
       set(1, 'done')
       set(2, 'done')
       set(3, 'now')
+      markSkipped()
       break
     case 'live':
       base.forEach((_, i) => set(i, 'done'))
+      markSkipped()
       break
     case 'superseded':
       base.forEach((_, i) => set(i, 'muted'))
+      markSkipped()
       break
     case 'failed':
       set(0, 'done')
@@ -55,6 +65,7 @@ export function stepsFor(d: Deployment | null | undefined): Step[] {
         set(1, 'done')
         set(2, 'done')
         set(3, 'bad', 'Rollout failed')
+        markSkipped()
       }
       break
   }
@@ -74,10 +85,10 @@ export function DeployStepper({ deployment, compact }: { deployment: Deployment 
       {steps.map((s, i) => (
         <li key={s.label} className={`stepper__step is-${s.state}`}>
           <span className="stepper__node" aria-hidden="true">
-            {s.state === 'done' || s.state === 'muted' ? '✓' : s.state === 'bad' ? '!' : i + 1}
+            {s.state === 'done' || s.state === 'muted' ? '✓' : s.state === 'bad' ? '!' : s.state === 'skipped' ? '–' : i + 1}
           </span>
           <span className="stepper__label">{s.detail ?? s.label}</span>
-          {i < steps.length - 1 && <span className={`stepper__line${s.state === 'done' || s.state === 'muted' ? ' is-done' : ''}`} aria-hidden="true" />}
+          {i < steps.length - 1 && <span className={`stepper__line${s.state === 'done' || s.state === 'muted' || s.state === 'skipped' ? ' is-done' : ''}`} aria-hidden="true" />}
         </li>
       ))}
     </ol>

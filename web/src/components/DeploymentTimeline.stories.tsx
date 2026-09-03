@@ -10,6 +10,7 @@ const meta = {
   parameters: { layout: 'padded' },
   args: {
     deployments: fx.deployments,
+    repo: 'fufild/sandbox-echo',
     branch: 'main',
     open: null,
     onToggle: () => {},

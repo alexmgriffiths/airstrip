@@ -1,0 +1,56 @@
+.sqlc {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+}
+.sqlc__bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sqlc__hint {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+.sqlc__hint.is-danger {
+  color: var(--bad);
+}
+.sqlc__spacer {
+  flex: 1;
+}
+.sqlc__editor {
+  flex: 1;
+  min-height: 120px;
+  width: 100%;
+  resize: none;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+  padding: 10px 12px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  tab-size: 2;
+}
+.sqlc__editor::placeholder {
+  color: var(--ink-3);
+}
+.sqlc__editor:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+.sqlc__editor.is-write {
+  border-color: color-mix(in srgb, var(--bad) 55%, var(--line-strong));
+}
+.sqlc__editor.is-write:focus {
+  border-color: var(--bad);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 20%, transparent);
+}
+.sqlc__outcome {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}

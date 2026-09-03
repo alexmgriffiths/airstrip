@@ -276,6 +276,16 @@ func (s *fakeSSM) PutSecure(_ context.Context, name, value string, _ map[string]
 	s.params[name] = value
 	return nil
 }
+func (s *fakeSSM) GetSecure(_ context.Context, name string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.params[name]
+	if !ok {
+		return "", awsx.ErrNotFound
+	}
+	return v, nil
+}
+
 func (s *fakeSSM) Delete(_ context.Context, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -361,6 +371,9 @@ func (i *fakeImages) Digest(_ context.Context, name, tag string) (string, error)
 type fakeLogs struct{}
 
 func (fakeLogs) Filter(context.Context, string, string, time.Time, int) ([]awsx.LogLine, error) {
+	return nil, nil
+}
+func (fakeLogs) Latest(context.Context, string, string, int) ([]awsx.LogLine, error) {
 	return nil, nil
 }
 func (fakeLogs) Stream(context.Context, string, string, int) ([]awsx.LogLine, error) {

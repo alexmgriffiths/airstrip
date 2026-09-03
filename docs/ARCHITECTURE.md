@@ -93,7 +93,12 @@ Single-page app served by the control plane from `STATIC_DIR` with SPA
 fallback. Screens: sign in, apps board (card grid), new-app wizard (pick repo
 → configure from the detected plan → confirm → create), app detail with
 Overview / Deployments / Logs / Settings tabs (variables and add-ons are
-settings sections), and an admin page (allowlist, users, audit). Talks only
+settings sections) plus Database and Storage tabs while those add-ons are
+attached, and an admin page (allowlist, users, audit). The Database tab
+connects with the app's own Postgres role and offers an audited SQL console;
+the Storage tab is an S3 browser using presigned URLs, so file bytes never
+pass through the control plane. Redis has no tab: it is a localhost sidecar,
+and "flush" is a restart. Talks only
 to `/api/v1` per `docs/API.md`. Hand-written CSS driven by one token file,
 light and dark, one runtime dependency (react-router) plus bundled Inter and
 JetBrains Mono. Every visual piece is a component under `web/src/ui` with a

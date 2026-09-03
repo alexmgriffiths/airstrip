@@ -1,0 +1,124 @@
+.grid-wrap {
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  overscroll-behavior: contain;
+}
+.grid {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  min-width: 100%;
+}
+.grid__th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-strong);
+  border-right: 1px solid var(--line);
+  padding: 6px 10px;
+  white-space: nowrap;
+  vertical-align: top;
+  font-weight: 500;
+}
+.grid__th:last-child {
+  border-right: 0;
+}
+.grid__sort {
+  all: unset;
+  cursor: pointer;
+  display: block;
+}
+.grid__sort:hover .grid__name {
+  color: var(--accent);
+}
+.grid__sort:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.grid__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+}
+.grid__pk {
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-family: var(--font);
+  font-weight: 600;
+}
+.grid__arrow {
+  color: var(--accent);
+}
+.grid__type {
+  display: block;
+  font-size: 10.5px;
+  color: var(--ink-3);
+  font-weight: 400;
+  margin-top: 1px;
+}
+.grid__td {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  white-space: nowrap;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
+  color: var(--ink);
+}
+.grid__td:last-child {
+  border-right: 0;
+}
+.grid tbody tr:last-child .grid__td {
+  border-bottom: 0;
+}
+.grid tbody tr:nth-child(even) .grid__td {
+  background: var(--surface-2);
+}
+.grid tbody tr:hover .grid__td {
+  background: var(--accent-soft);
+}
+.grid__td.is-number,
+.grid__th.is-number .grid__name {
+  text-align: right;
+  justify-content: flex-end;
+}
+.grid__td.is-time,
+.grid__td.is-code {
+  color: var(--ink-2);
+}
+.grid__td.is-open {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 640px;
+}
+.grid__val {
+  cursor: default;
+}
+.grid__td:not(.is-open) .grid__val[title] {
+  cursor: zoom-in;
+}
+.grid__blank {
+  color: var(--ink-3);
+  font-style: italic;
+  font-family: var(--font);
+}
+.grid__empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--ink-3);
+  font-family: var(--font);
+}

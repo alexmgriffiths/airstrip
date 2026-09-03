@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { App, Builder, Cpu, EnvVar, Replicas, UpdateApp } from '../../api/types'
-import { relativeTime } from '../../lib/time'
+import { dateTime, relativeTime } from '../../lib/time'
 import { ConfirmButton } from '../../ui/Actions/ConfirmButton'
 import { Button } from '../../ui/Button/Button'
 import { Chip } from '../../ui/Chip/Chip'
@@ -374,11 +374,14 @@ export function AddOnsSection({
   app,
   onProvisionDatabase,
   onCache,
+  onFlushCache,
   onStorage,
 }: {
   app: App
   onProvisionDatabase: () => Promise<void>
   onCache: (enable: boolean) => Promise<void>
+  /** Empties Redis by restarting the app. Optional so stories can omit it. */
+  onFlushCache?: () => Promise<void>
   onStorage: (enable: boolean, retentionDays: number) => Promise<void>
 }) {
   const [busy, setBusy] = useState<string | null>(null)
@@ -399,7 +402,7 @@ export function AddOnsSection({
       id="addons"
       title="Add-ons"
       description="Private resources for this app only. Each one is handed to the app as an environment variable; nothing else can reach them."
-      note="Adding or removing an add-on redeploys the app."
+      note="Adding, removing or flushing an add-on redeploys the app and is recorded in the activity log."
     >
       <div className="addons">
         <div className="addon">
@@ -430,18 +433,55 @@ export function AddOnsSection({
           </div>
         </div>
 
-        <div className="addon">
+        <div className={`addon${app.hasCache ? ' addon--wide' : ''}`}>
           <div className="addon__text">
             <span className="addon__name">
               Redis {app.hasCache && <Chip tone="ok">Attached</Chip>}
             </span>
             <span className="addon__desc">
-              A cache next to the app inside its own task, as <code>REDIS_URL</code>. Up to 200 MB; contents disappear on every redeploy.
+              {app.hasCache ? (
+                <>
+                  Reachable only from {app.name} as <code>REDIS_URL</code> (<code>redis://localhost:6379</code>). It lives inside the app's own task, so
+                  there is nothing to browse from outside; flushing it restarts the app.
+                </>
+              ) : (
+                <>
+                  A cache next to the app inside its own task, as <code>REDIS_URL</code>. Up to 200 MB; contents disappear on every redeploy.
+                </>
+              )}
             </span>
+            {app.hasCache && (
+              <div className="addon__facts">
+                <div>
+                  <span className="addon__fact-l">Limit</span>
+                  <span className="addon__fact-v">200 MB</span>
+                </div>
+                <div>
+                  <span className="addon__fact-l">Running since</span>
+                  <span className="addon__fact-v" title={dateTime(app.latestDeployment?.finishedAt)}>
+                    {app.latestDeployment?.finishedAt ? relativeTime(app.latestDeployment.finishedAt) : 'not yet'}
+                  </span>
+                </div>
+                <div>
+                  <span className="addon__fact-l">Persistence</span>
+                  <span className="addon__fact-v">None</span>
+                </div>
+              </div>
+            )}
           </div>
           <div className="addon__actions">
             {app.hasCache ? (
-              <ConfirmButton label="Remove Redis" variant="danger" question="Remove Redis and redeploy?" disabled={locked || busy === 'cache'} onConfirm={() => run('cache', () => onCache(false))} />
+              <>
+                {onFlushCache && (
+                  <ConfirmButton
+                    label="Flush (restarts app)"
+                    question={`Flush Redis? ${app.name} restarts, about a minute.`}
+                    disabled={locked || busy === 'flush' || !app.latestDeployment}
+                    onConfirm={() => run('flush', onFlushCache)}
+                  />
+                )}
+                <ConfirmButton label="Remove Redis" variant="danger" question="Remove Redis and redeploy?" disabled={locked || busy === 'cache'} onConfirm={() => run('cache', () => onCache(false))} />
+              </>
             ) : (
               <Button size="sm" loading={busy === 'cache'} disabled={locked} onClick={() => void run('cache', () => onCache(true))}>
                 Add Redis

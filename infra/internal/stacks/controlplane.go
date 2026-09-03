@@ -459,9 +459,14 @@ func attachControlPlanePolicies(stack awscdk.Stack, role awsiam.Role, appStackRo
 			Actions:   jsii.Strings("elasticloadbalancing:DescribeRules", "elasticloadbalancing:DescribeListeners", "elasticloadbalancing:DescribeTargetHealth"),
 			Resources: jsii.Strings("*"),
 		}),
-		// Empty and delete retained app buckets.
+		// App buckets: empty and delete retained ones, and serve the Storage
+		// tab (list, read, write, delete objects; presigned URLs are signed
+		// with these same credentials, so they can never reach further).
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-			Actions:   jsii.Strings("s3:ListBucket", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:DeleteBucket", "s3:GetBucketLocation"),
+			Actions: jsii.Strings(
+				"s3:ListBucket", "s3:GetBucketLocation", "s3:DeleteBucket",
+				"s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:AbortMultipartUpload",
+			),
 			Resources: jsii.Strings("arn:aws:s3:::"+core.AppName+"-app-*", "arn:aws:s3:::"+core.AppName+"-app-*/*"),
 		}),
 		// The shared Postgres admin credentials, for provisioning app databases.

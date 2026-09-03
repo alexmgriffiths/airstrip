@@ -11,6 +11,7 @@ import { Button } from '../ui/Button/Button'
 import { Card, CardBody, CardFooter, CardHeader } from '../ui/Card/Card'
 import { Chip } from '../ui/Chip/Chip'
 import { ErrorNote, Loading, Notice } from '../ui/Feedback/Feedback'
+import { BranchLink, CommitLink, RepoLink } from '../ui/GitHubLink/GitHubLink'
 import { Field } from '../ui/Form/Field'
 import { Input, Select } from '../ui/Form/Input'
 import { Switch } from '../ui/Form/Switch'
@@ -355,7 +356,7 @@ export function Configure({
             <Notice>
               <div className="stack stack--sm">
                 <span>
-                  Detected <b>{plan.framework}</b> at <span className="mono">{plan.headSha.slice(0, 7)}</span>
+                  Detected <b>{plan.framework}</b> at <CommitLink repo={repo.fullName} sha={plan.headSha} />
                   {plan.headMessage ? <span className="dim"> — {plan.headMessage}</span> : ''}
                 </span>
                 {plan.notes.length > 0 && (
@@ -492,8 +493,8 @@ export function Confirm({
         <CardBody>
           <KeyValue
             items={[
-              { key: 'Repository', value: <span className="mono">{repo.fullName}</span> },
-              { key: 'Branch', value: <Chip mono>{repo.defaultBranch}</Chip> },
+              { key: 'Repository', value: <RepoLink repo={repo.fullName} /> },
+              { key: 'Branch', value: <BranchLink repo={repo.fullName} branch={repo.defaultBranch} /> },
               ...(config.rootDir ? [{ key: 'Root folder', value: <span className="mono">/{config.rootDir}</span> }] : []),
               {
                 key: 'Address',
@@ -522,7 +523,7 @@ export function Confirm({
                   ),
               },
               ...(plan ? [{ key: 'First deployment', value: <span>
-                <span className="mono">{plan.headSha.slice(0, 7)}</span> {plan.headMessage && <span className="dim">— {plan.headMessage}</span>}
+                <CommitLink repo={repo.fullName} sha={plan.headSha} /> {plan.headMessage && <span className="dim">— {plan.headMessage}</span>}
               </span> }] : []),
             ]}
           />

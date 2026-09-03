@@ -67,6 +67,8 @@ src/
 | `/apps/:name` | Overview: latest deployment, address and source, what is attached, recent activity. |
 | `/apps/:name/deployments` | Deployment timeline with build logs and rollback. |
 | `/apps/:name/logs` | Runtime logs with follow mode. |
+| `/apps/:name/database` | Only with Postgres attached. Tables and Schema sub-tabs, a typed row grid, and a SQL console drawer (read only, or audited read-and-write). |
+| `/apps/:name/storage` | Only with storage attached. S3 browser: folders, drag-drop uploads with progress, downloads, bulk delete, details panel. |
 | `/apps/:name/settings` | Sectioned settings with a side index: general, build, sign-in, size, variables, add-ons, delete. Each section saves on its own. |
 | `/apps/:name/variables`, `/database` | Redirect into Settings (old tab URLs). |
 | `/admin` | Deployable repositories, people and roles, global activity. Admins only. |

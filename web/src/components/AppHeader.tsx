@@ -2,7 +2,7 @@ import type { App } from '../api/types'
 import { relativeTime } from '../lib/time'
 import { CopyButton } from '../ui/Actions/CopyButton'
 import { Button } from '../ui/Button/Button'
-import { Chip } from '../ui/Chip/Chip'
+import { BranchLink, CommitLink, RepoLink } from '../ui/GitHubLink/GitHubLink'
 import { DeployStepper } from '../ui/DeployStepper/DeployStepper'
 import { Notice } from '../ui/Feedback/Feedback'
 import { FrameworkGlyph } from '../ui/Identity/Identity'
@@ -26,9 +26,9 @@ export function AppHeader({ app, onDeploy, deploying }: { app: App; onDeploy?: (
             <div className="apphead__text">
               <h1 className="apphead__name">{app.name}</h1>
               <div className="apphead__source">
-                <span className="mono">{app.repoFullName}</span>
+                <RepoLink repo={app.repoFullName} />
                 <span className="dim">·</span>
-                <Chip mono>{app.defaultBranch}</Chip>
+                <BranchLink repo={app.repoFullName} branch={app.defaultBranch} />
                 {app.rootDir && (
                   <>
                     <span className="dim">·</span>
@@ -60,7 +60,7 @@ export function AppHeader({ app, onDeploy, deploying }: { app: App; onDeploy?: (
           <Status status={d?.status} />
           {d && (
             <span className="small dim">
-              #{d.number} · {d.commitSha.slice(0, 7)} · {relativeTime(d.finishedAt ?? d.startedAt)}
+              #{d.number} · <CommitLink repo={app.repoFullName} sha={d.commitSha} /> · {relativeTime(d.finishedAt ?? d.startedAt)}
             </span>
           )}
           {showStepper && (

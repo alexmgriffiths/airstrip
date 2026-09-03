@@ -37,26 +37,37 @@ export function TimelineNode({
   onToggle?: () => void
   children?: ReactNode
 }) {
-  const head = (
-    <>
-      {number !== undefined && <span className="tl__num">{number}</span>}
-      <span className="tl__text">
-        <span className="tl__title">{title}</span>
-        {meta && <span className="tl__meta">{meta}</span>}
-      </span>
-      {aside && <span className="tl__aside">{aside}</span>}
-    </>
-  )
+  // The whole head toggles on click, but only the title is a real button, so
+  // links inside the meta line stay links (and stop the click from toggling).
   return (
     <li className={`tl__node tl__node--${tone}${pulse ? ' is-pulse' : ''}${open ? ' is-open' : ''}`}>
       <span className="tl__dot" aria-hidden="true" />
-      {onToggle ? (
-        <button type="button" className="tl__head tl__head--button" onClick={onToggle} aria-expanded={!!open}>
-          {head}
-        </button>
-      ) : (
-        <div className="tl__head">{head}</div>
-      )}
+      <div className={`tl__head${onToggle ? ' tl__head--button' : ''}`} onClick={onToggle}>
+        {number !== undefined && <span className="tl__num">{number}</span>}
+        <span className="tl__text">
+          {onToggle ? (
+            <button
+              type="button"
+              className="tl__title tl__title--button"
+              aria-expanded={!!open}
+              onClick={(e) => {
+                e.stopPropagation()
+                onToggle()
+              }}
+            >
+              {title}
+            </button>
+          ) : (
+            <span className="tl__title">{title}</span>
+          )}
+          {meta && (
+            <span className="tl__meta" onClick={(e) => e.stopPropagation()}>
+              {meta}
+            </span>
+          )}
+        </span>
+        {aside && <span className="tl__aside">{aside}</span>}
+      </div>
       {open && children && <div className="tl__body">{children}</div>}
     </li>
   )

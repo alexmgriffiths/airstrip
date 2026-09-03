@@ -155,3 +155,25 @@ export type AuditEvent = {
   appName: string | null
   detail: Record<string, unknown>
 }
+
+// --- Database tab -----------------------------------------------------------
+
+export type DbColumn = { name: string; type: string; nullable: boolean; primaryKey: boolean }
+export type DbTable = { schema: string; name: string; rows: number; sizeBytes: number; columns: DbColumn[] }
+export type DbResultColumn = { name: string; type: string }
+/** Cells are Postgres text output or null; the type says how to render them. */
+export type DbResult = {
+  columns: DbResultColumn[]
+  rows: (string | null)[][]
+  rowCount: number
+  truncated: boolean
+  command: string
+  durationMs: number
+}
+export type DbRowsPage = { table: DbTable; result: DbResult; offset: number }
+
+// --- Storage tab ------------------------------------------------------------
+
+export type StorageObject = { key: string; size: number; lastModified: string; etag: string; contentType?: string }
+export type StorageListing = { bucket: string; prefix: string; prefixes: string[]; objects: StorageObject[]; nextToken: string }
+export type Presigned = { url: string; method: 'GET' | 'PUT'; expiresAt: string }

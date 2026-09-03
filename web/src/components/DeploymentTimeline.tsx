@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react'
 import type { Deployment } from '../api/types'
-import { shortSha } from '../lib/slug'
 import { dateTime, duration, relativeTime } from '../lib/time'
 import { ConfirmButton } from '../ui/Actions/ConfirmButton'
 import { Chip } from '../ui/Chip/Chip'
+import { CommitLink } from '../ui/GitHubLink/GitHubLink'
 import { DeployStepper } from '../ui/DeployStepper/DeployStepper'
 import { KeyValue } from '../ui/Table/Table'
 import { isInProgress, statusLabel, statusTone } from '../ui/Status/Status'
@@ -25,6 +25,7 @@ const phaseTone = (p: Deployment['buildStatus']) =>
  */
 export function DeploymentTimeline({
   deployments,
+  repo,
   branch,
   open,
   onToggle,
@@ -33,6 +34,8 @@ export function DeploymentTimeline({
   renderLog,
 }: {
   deployments: Deployment[]
+  /** "fufild/sandbox-echo", for commit links. */
+  repo: string
   branch: string
   open: number | null
   onToggle: (n: number) => void
@@ -51,12 +54,13 @@ export function DeploymentTimeline({
           title={d.commitMessage || 'No commit message'}
           meta={
             <>
-              <span className="mono">{shortSha(d.commitSha)}</span>
+              <CommitLink repo={repo} sha={d.commitSha} />
               <span>
                 {triggerLabel[d.trigger]} {d.trigger === 'push' ? branch : d.triggeredBy}
               </span>
               <span title={dateTime(d.startedAt)}>{relativeTime(d.startedAt)}</span>
               <span>{duration(d.startedAt, d.finishedAt)}</span>
+              {d.buildStatus === 'skipped' && <span>reused image, no build</span>}
               {d.scanPassed === false && <span style={{ color: 'var(--bad)' }}>security scan failed</span>}
             </>
           }
@@ -70,10 +74,19 @@ export function DeploymentTimeline({
               <div className="grow" style={{ maxWidth: 560 }}>
                 <KeyValue
                   items={[
-                    { key: 'Build', value: <Chip tone={phaseTone(d.buildStatus)}>{d.buildStatus}</Chip> },
+                    { key: 'Build', value: d.buildStatus === 'skipped' ? <Chip>skipped · reused image</Chip> : <Chip tone={phaseTone(d.buildStatus)}>{d.buildStatus}</Chip> },
                     {
                       key: 'Security scan',
-                      value: d.scanPassed === null ? <Chip>pending</Chip> : d.scanPassed ? <Chip tone="ok">passed</Chip> : <Chip tone="bad">failed</Chip>,
+                      value:
+                        d.buildStatus === 'skipped' ? (
+                          <Chip>skipped · image already scanned</Chip>
+                        ) : d.scanPassed === null ? (
+                          <Chip>pending</Chip>
+                        ) : d.scanPassed ? (
+                          <Chip tone="ok">passed</Chip>
+                        ) : (
+                          <Chip tone="bad">failed</Chip>
+                        ),
                     },
                     { key: 'Rollout', value: <Chip tone={phaseTone(d.rolloutStatus)}>{d.rolloutStatus}</Chip> },
                     ...(d.stackEvent ? [{ key: 'Last event', value: <span className="small">{d.stackEvent}</span> }] : []),

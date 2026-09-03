@@ -106,6 +106,16 @@ export function Settings() {
               fail(e, 'Could not change the cache.')
             }
           }}
+          onFlushCache={async () => {
+            try {
+              const d = await api.flushCache(app.name)
+              toast.notify(`Flushing Redis: ${app.name} is restarting as deployment #${d.number}.`)
+              await reloadApp()
+              navigate(`/apps/${app.name}/deployments`)
+            } catch (e) {
+              fail(e, 'Could not flush Redis.')
+            }
+          }}
           onStorage={async (enable, days) => {
             try {
               if (enable) await api.enableStorage(app.name, days)

@@ -3,13 +3,19 @@ import type {
   App,
   AuditEvent,
   CreateApp,
+  DbResult,
+  DbRowsPage,
+  DbTable,
   Deployment,
   EnvVar,
   LogLines,
   Meta,
   Plan,
+  Presigned,
   Repo,
   Role,
+  StorageListing,
+  StorageObject,
   UpdateApp,
   User,
 } from './types'
@@ -94,6 +100,20 @@ export const api = {
   enableCache: (name: string) => request<App>('POST', `/api/v1/apps/${enc(name)}/cache`),
   disableCache: (name: string) => request<App>('DELETE', `/api/v1/apps/${enc(name)}/cache`),
   appAudit: (name: string) => request<AuditEvent[]>('GET', `/api/v1/apps/${enc(name)}/audit`),
+  flushCache: (name: string) => request<Deployment>('POST', `/api/v1/apps/${enc(name)}/cache/flush`),
+
+  dbTables: (name: string) => request<DbTable[]>('GET', `/api/v1/apps/${enc(name)}/db/tables`),
+  dbRows: (name: string, table: string, opts: { limit?: number; offset?: number; sort?: string; dir?: 'asc' | 'desc' } = {}) =>
+    request<DbRowsPage>('GET', `/api/v1/apps/${enc(name)}/db/tables/${enc(table)}/rows${q(opts)}`),
+  dbQuery: (name: string, sql: string, write: boolean) => request<DbResult>('POST', `/api/v1/apps/${enc(name)}/db/query`, { sql, write }),
+
+  storageList: (name: string, prefix: string, token?: string) =>
+    request<StorageListing>('GET', `/api/v1/apps/${enc(name)}/storage/objects${q({ prefix, token })}`),
+  storageHead: (name: string, key: string) => request<StorageObject>('GET', `/api/v1/apps/${enc(name)}/storage/object${q({ key })}`),
+  storagePresign: (name: string, body: { key: string; method: 'GET' | 'PUT'; contentType?: string; size?: number }) =>
+    request<Presigned>('POST', `/api/v1/apps/${enc(name)}/storage/presign`, body),
+  storageFolder: (name: string, prefix: string) => request<{ prefix: string }>('POST', `/api/v1/apps/${enc(name)}/storage/folders`, { prefix }),
+  storageDelete: (name: string, keys: string[]) => request<{ deleted: number }>('POST', `/api/v1/apps/${enc(name)}/storage/delete`, { keys }),
 
   adminUsers: () => request<User[]>('GET', '/api/v1/admin/users'),
   setRole: (id: string, role: Role) => request<User>('PATCH', `/api/v1/admin/users/${enc(id)}`, { role }),

@@ -40,20 +40,21 @@ type Spec struct {
 	AlbSgID          string
 	DbSgID           string // ingress added only when HasDatabase
 	HasDatabase      bool
-	HasCache         bool // add a Redis sidecar container
-	RequireAuth      bool // ALB authenticate-oidc before forwarding
-	HasStorage       bool // private S3 bucket + scoped task-role policy
-	StorageRetention int  // days; 0 = no expiry
+	HasCache         bool   // add a Redis sidecar container
+	RequireAuth      bool   // ALB authenticate-oidc before forwarding
+	HasStorage       bool   // private S3 bucket + scoped task-role policy
+	StorageRetention int    // days; 0 = no expiry
+	ConsoleOrigin    string // control plane origin; the Storage tab uploads to the bucket from it
 	// Sign-in gating via ALB authenticate-oidc against the self-hosted Dex
 	// broker. The client secret is a Secrets Manager ARN resolved by
 	// CloudFormation at deploy time, so it never appears in the template.
 	OIDCIssuer          string // https://dex.{baseDomain}
 	OIDCClientID        string // the shared Dex client id
 	OIDCClientSecretArn string // Secrets Manager ARN of the client secret
-	RulePriority     int
-	SSMParamPrefix   string   // /runway/sandbox/apps/{app}
-	SecretKeys       []string // env var names, one SSM SecureString each
-	LogRetentionDay  int
+	RulePriority        int
+	SSMParamPrefix      string   // /runway/sandbox/apps/{app}
+	SecretKeys          []string // env var names, one SSM SecureString each
+	LogRetentionDay     int
 }
 
 // StackName is the CloudFormation stack name for an app.
@@ -273,6 +274,18 @@ func Render(s Spec) (string, error) {
 			}}},
 			"Tags": tags,
 		}
+		if s.ConsoleOrigin != "" {
+			// The Storage tab in the control plane uploads and downloads with
+			// presigned URLs straight from the browser, which needs CORS on
+			// the bucket for exactly that origin. No wildcard.
+			props["CorsConfiguration"] = map[string]any{"CorsRules": []map[string]any{{
+				"AllowedOrigins": []string{s.ConsoleOrigin},
+				"AllowedMethods": []string{"GET", "PUT", "HEAD"},
+				"AllowedHeaders": []string{"*"},
+				"ExposedHeaders": []string{"ETag"},
+				"MaxAge":         3000,
+			}}}
+		}
 		if s.StorageRetention > 0 {
 			props["LifecycleConfiguration"] = map[string]any{"Rules": []map[string]any{{
 				"Id": "expire", "Status": "Enabled", "ExpirationInDays": s.StorageRetention,
@@ -352,12 +365,12 @@ func ruleActions(s Spec) []map[string]any {
 		"Type":  "authenticate-oidc",
 		"Order": 1,
 		"AuthenticateOidcConfig": map[string]any{
-			"Issuer":                issuer,
-			"AuthorizationEndpoint": issuer + "/auth",
-			"TokenEndpoint":         issuer + "/token",
-			"UserInfoEndpoint":      issuer + "/userinfo",
-			"ClientId":              s.OIDCClientID,
-			"ClientSecret":          "{{resolve:secretsmanager:" + s.OIDCClientSecretArn + ":SecretString}}",
+			"Issuer":                   issuer,
+			"AuthorizationEndpoint":    issuer + "/auth",
+			"TokenEndpoint":            issuer + "/token",
+			"UserInfoEndpoint":         issuer + "/userinfo",
+			"ClientId":                 s.OIDCClientID,
+			"ClientSecret":             "{{resolve:secretsmanager:" + s.OIDCClientSecretArn + ":SecretString}}",
 			"OnUnauthenticatedRequest": "authenticate",
 			"Scope":                    "openid email profile",
 			"SessionCookieName":        "RunwayAuth",

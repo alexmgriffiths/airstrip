@@ -89,3 +89,33 @@
     justify-content: flex-start;
   }
 }
+
+.addon--wide {
+  align-items: flex-start;
+}
+.addon__facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+  max-width: 420px;
+}
+.addon__facts > div {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  padding: 6px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.addon__fact-l {
+  font-size: var(--fs-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.addon__fact-v {
+  font-weight: 600;
+  font-size: var(--fs-sm);
+}

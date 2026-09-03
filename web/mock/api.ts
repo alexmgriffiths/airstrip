@@ -25,7 +25,10 @@ type State = {
   allowlist: AllowRule[]
   runtimeLogs: Record<string, LogLine[]>
   buildStarted: Record<string, number>
+  objects: Record<string, MockObject[]>
 }
+
+type MockObject = { key: string; size: number; lastModified: string; etag: string; contentType: string; body?: Buffer }
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
 const now = () => new Date().toISOString()
@@ -34,6 +37,11 @@ function seed(): State {
   const apps = clone(fx.apps)
   // Seed echo as live (not mid-build) so the first thing you see is calm.
   apps[0].latestDeployment = clone(fx.liveDeployment)
+  // Give echo every add-on so the Database and Storage tabs are there to preview.
+  apps[0].hasStorage = true
+  apps[0].storageRetentionDays = 90
+  apps[0].storageBucket = fx.storageBucket
+  apps[0].hasCache = true
   return {
     signedIn: true,
     me: clone(fx.admin),
@@ -49,6 +57,7 @@ function seed(): State {
     allowlist: clone(fx.allowlist),
     runtimeLogs: { echo: clone(fx.runtimeLogs), 'sandbox-hello': [] },
     buildStarted: {},
+    objects: { echo: fx.storageObjects.map((o) => ({ ...o, contentType: o.contentType ?? 'application/octet-stream' })) },
   }
 }
 
@@ -163,7 +172,7 @@ export function mockApi(): Plugin {
         const url = new URL(req.url ?? '/', 'http://localhost')
         const p = url.pathname
         const m = req.method ?? 'GET'
-        if (!p.startsWith('/api/') && !p.startsWith('/auth/')) return next()
+        if (!p.startsWith('/api/') && !p.startsWith('/auth/') && !p.startsWith('/__mock-s3/')) return next()
         try {
           await handle(m, p, url, req, res)
         } catch (e) {
@@ -230,9 +239,9 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       outputDir: String(b.outputDir ?? ''),
       port: Number(b.port ?? 8080),
       healthPath: String(b.healthPath ?? '/'),
-      cpu: (Number(b.cpu ?? 256) as App['cpu']) ?? 256,
+      cpu: Number(b.cpu ?? 256) as App['cpu'],
       memoryMb: Number(b.memoryMb ?? 512),
-      replicas: (Number(b.replicas ?? 1) as App['replicas']) ?? 1,
+      replicas: Number(b.replicas ?? 1) as App['replicas'],
       hasDatabase: !!b.wantDatabase,
       hasCache: false,
       requireAuth: !!b.requireAuth,
@@ -346,7 +355,134 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
       return send(res, 200, a)
     }
     if (rest === 'audit') return send(res, 200, state.audit.filter((e) => e.appName === name))
+
+    // ---- redis flush = restart with the same image
+    if (rest === 'cache/flush' && m === 'POST') {
+      if (!a.hasCache) return err(res, 409, 'that add-on is not attached to this app')
+      if (!a.latestDeployment?.imageUri) return err(res, 400, 'nothing is live yet')
+      const d = startDeployment(a, { trigger: 'manual', by: state.me.email, image: a.latestDeployment.imageUri, sha: a.latestDeployment.commitSha, message: 'Flush Redis (restart)' })
+      log(state.me.email, 'cache.flush', name, { deployment: d.number })
+      return send(res, 202, d)
+    }
+
+    // ---- database tab
+    if (rest.startsWith('db/')) {
+      if (!a.hasDatabase) return err(res, 409, 'that add-on is not attached to this app')
+      if (rest === 'db/tables') return send(res, 200, fx.dbTables)
+      const rm = rest.match(/^db\/tables\/([^/]+)\/rows$/)
+      if (rm) {
+        const [schema, tname] = decodeURIComponent(rm[1]).includes('.') ? decodeURIComponent(rm[1]).split('.') : ['public', decodeURIComponent(rm[1])]
+        const t = fx.dbTables.find((x) => x.schema === schema && x.name === tname)
+        if (!t) return err(res, 404, 'no such table or column')
+        const limit = Math.min(500, Number(url.searchParams.get('limit') || 50))
+        const offset = Number(url.searchParams.get('offset') || 0)
+        const sort = url.searchParams.get('sort')
+        if (sort && !t.columns.some((c) => c.name === sort)) return err(res, 404, 'no such table or column')
+        let rows = mockRows(t, offset, limit + 1)
+        if (sort) {
+          const i = t.columns.findIndex((c) => c.name === sort)
+          const dir = url.searchParams.get('dir') === 'desc' ? -1 : 1
+          rows = rows.sort((x, y) => dir * String(x[i] ?? '').localeCompare(String(y[i] ?? ''), 'en', { numeric: true }))
+        }
+        const truncated = rows.length > limit
+        rows = rows.slice(0, limit)
+        return send(res, 200, { table: t, result: { columns: t.columns.map((c) => ({ name: c.name, type: c.type })), rows, rowCount: rows.length, truncated, command: 'SELECT', durationMs: 4 + Math.floor(Math.random() * 12) }, offset })
+      }
+      if (rest === 'db/query' && m === 'POST') {
+        const b = await body(req)
+        const sql = String(b.sql ?? '').trim()
+        const write = !!b.write
+        await new Promise((r) => setTimeout(r, 300))
+        const r = mockQuery(sql, write)
+        log(state.me.email, write ? 'db.write' : 'db.query', name, { sql: sql.slice(0, 2000), write, ...(typeof r === 'string' ? { error: r } : { command: r.command, rows: r.rowCount }) })
+        if (typeof r === 'string') return err(res, 400, r)
+        return send(res, 200, r)
+      }
+      return err(res, 404, 'Not found.')
+    }
+
+    // ---- storage tab
+    if (rest.startsWith('storage/')) {
+      if (!a.hasStorage) return err(res, 409, 'that add-on is not attached to this app')
+      const objs = (state.objects[name] ??= [])
+      const bucket = a.storageBucket ?? `runway-app-${name}-416417338600`
+      if (rest === 'storage/objects' && m === 'GET') {
+        let prefix = (url.searchParams.get('prefix') ?? '').replace(/^\/+/, '')
+        if (prefix && !prefix.endsWith('/')) prefix += '/'
+        const prefixes = new Set<string>()
+        const here: MockObject[] = []
+        for (const o of objs) {
+          if (!o.key.startsWith(prefix) || o.key === prefix) continue
+          const rest2 = o.key.slice(prefix.length)
+          const slash = rest2.indexOf('/')
+          if (slash >= 0) prefixes.add(prefix + rest2.slice(0, slash + 1))
+          else here.push(o)
+        }
+        return send(res, 200, { bucket, prefix, prefixes: [...prefixes].sort(), objects: here.map(({ body: _b, ...o }) => o), nextToken: '' })
+      }
+      if (rest === 'storage/object' && m === 'GET') {
+        const o = objs.find((x) => x.key === url.searchParams.get('key'))
+        if (!o) return err(res, 404, 'no such object')
+        const { body: _b, ...info } = o
+        return send(res, 200, info)
+      }
+      if (rest === 'storage/presign' && m === 'POST') {
+        const b = await body(req)
+        const key = String(b.key ?? '')
+        const method = String(b.method ?? '').toUpperCase()
+        if (!key || key.includes('..') || key.startsWith('/')) return err(res, 400, 'bad key')
+        if (method === 'GET' && !objs.some((x) => x.key === key)) return err(res, 404, 'no such object')
+        log(state.me.email, method === 'PUT' ? 'storage.upload' : 'storage.download', name, { key })
+        return send(res, 200, { url: `/__mock-s3/${bucket}/${key.split('/').map(encodeURIComponent).join('/')}?app=${name}`, method, expiresAt: new Date(Date.now() + 120_000).toISOString() })
+      }
+      if (rest === 'storage/folders' && m === 'POST') {
+        const b = await body(req)
+        const prefix = String(b.prefix ?? '').replace(/^\/+|\/+$/g, '') + '/'
+        if (prefix === '/') return err(res, 400, 'bad folder name')
+        if (!objs.some((x) => x.key === prefix)) objs.push({ key: prefix, size: 0, lastModified: now(), etag: '', contentType: 'application/x-directory' })
+        log(state.me.email, 'storage.folder', name, { prefix })
+        return send(res, 201, { prefix })
+      }
+      if (rest === 'storage/delete' && m === 'POST') {
+        const b = await body(req)
+        const keys = (b.keys ?? []) as string[]
+        const before = objs.length
+        state.objects[name] = objs.filter((o) => !keys.some((k) => o.key === k || (k.endsWith('/') && o.key.startsWith(k))))
+        const deleted = before - state.objects[name].length
+        log(state.me.email, 'storage.delete', name, { count: deleted, keys: keys.slice(0, 20) })
+        return send(res, 200, { deleted })
+      }
+      return err(res, 404, 'Not found.')
+    }
     return err(res, 404, 'Not found.')
+  }
+
+  // ---- the fake S3 that presigned URLs point at
+  if (p.startsWith('/__mock-s3/')) {
+    const [, , bucket, ...parts] = p.split('/')
+    const key = parts.map(decodeURIComponent).join('/')
+    const appName = url.searchParams.get('app') ?? ''
+    const objs = (state.objects[appName] ??= [])
+    if (m === 'PUT') {
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const buf = Buffer.concat(chunks)
+      const existing = objs.find((o) => o.key === key)
+      const o: MockObject = { key, size: buf.length, lastModified: now(), etag: Math.random().toString(16).slice(2, 10), contentType: String(req.headers['content-type'] ?? 'application/octet-stream'), body: buf }
+      if (existing) Object.assign(existing, o)
+      else objs.unshift(o)
+      res.setHeader('ETag', `"${o.etag}"`)
+      return send(res, 200)
+    }
+    if (m === 'GET') {
+      const o = objs.find((x) => x.key === key)
+      if (!o) return err(res, 404, `no such object in ${bucket}`)
+      res.statusCode = 200
+      res.setHeader('Content-Type', o.contentType)
+      res.setHeader('Content-Disposition', `attachment; filename="${key.split('/').pop()}"`)
+      return res.end(o.body ?? Buffer.from(`(mock contents of ${key}, ${o.size} bytes on the real bucket)`))
+    }
+    return err(res, 405, 'Method not allowed.')
   }
 
   // ---- admin
@@ -389,4 +525,51 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
 function matches(pattern: string, r: Repo): boolean {
   const re = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i')
   return pattern.includes('/') ? re.test(r.fullName) : re.test(r.name)
+}
+
+// ---- database helpers -----------------------------------------------------
+
+function mockRows(t: (typeof fx.dbTables)[number], offset: number, limit: number): (string | null)[][] {
+  if (t.name === 'users') return fx.userRows(offset, limit)
+  if (t.name === 'items') return fx.itemRows(offset, limit)
+  return Array.from({ length: Math.max(0, Math.min(limit, t.rows - offset)) }, (_, i) => {
+    const n = offset + i + 1
+    return t.columns.map((c) => {
+      if (c.primaryKey) return c.type === 'uuid' ? `0000${n.toString(16).padStart(4, '0')}-5e55-4e55-9a1b-${String(n).padStart(12, '0')}` : String(n)
+      if (c.type.startsWith('timestamp')) return new Date(Date.now() - n * 7_200_000).toISOString().replace('T', ' ').replace('Z', '+00')
+      if (c.type === 'boolean') return n % 3 === 0 ? 'f' : 't'
+      if (c.type === 'bigint') return String((n * 31) % 1200)
+      if (c.name === 'plan') return ['free', 'team', 'business'][n % 3]
+      return c.nullable && n % 5 === 0 ? null : `${c.name} ${n}`
+    })
+  })
+}
+
+/** Just enough SQL to make the console feel real without a database. */
+function mockQuery(sql: string, write: boolean) {
+  const lower = sql.toLowerCase().replace(/;\s*$/, '')
+  const writeCmd = lower.match(/^(update|delete|insert|create|drop|alter|truncate)\b/)
+  if (writeCmd && !write) return 'This statement would change data. Switch to Read and write to run it.'
+  if (lower.includes('pg_sleep')) return 'Cancelled: the statement ran longer than 5s.'
+  if (/syntax error/.test(lower) || lower.startsWith('selec ')) return 'syntax error at or near "selec" (at character 1)'
+  if (writeCmd) {
+    const cmd = writeCmd[1].toUpperCase()
+    return { columns: [], rows: [], rowCount: cmd === 'UPDATE' || cmd === 'DELETE' ? 1 + Math.floor(Math.random() * 4) : cmd === 'INSERT' ? 1 : 0, truncated: false, command: cmd === 'INSERT' ? 'INSERT' : cmd, durationMs: 6 }
+  }
+  const from = lower.match(/from\s+(?:public\.)?"?(\w+)"?/)
+  const t = from ? fx.dbTables.find((x) => x.name === from[1]) : null
+  if (/count\(/.test(lower) && t) {
+    return { columns: [{ name: 'count', type: 'bigint' }], rows: [[String(t.rows)]], rowCount: 1, truncated: false, command: 'SELECT', durationMs: 3 }
+  }
+  if (/group by/.test(lower)) return { ...fx.aggregateResult, durationMs: 12 }
+  if (t) {
+    const lim = Number((lower.match(/limit\s+(\d+)/) ?? [])[1] ?? 50)
+    const rows = mockRows(t, 0, Math.min(lim, 500) + 1)
+    const truncated = rows.length > Math.min(lim, 500)
+    return { columns: t.columns.map((c) => ({ name: c.name, type: c.type })), rows: rows.slice(0, Math.min(lim, 500)), rowCount: Math.min(rows.length, Math.min(lim, 500)), truncated, command: 'SELECT', durationMs: 9 }
+  }
+  if (lower.startsWith('select')) {
+    return { columns: [{ name: '?column?', type: 'text' }], rows: [['(mock) no such table in the fixtures: try users, items, accounts or sessions']], rowCount: 1, truncated: false, command: 'SELECT', durationMs: 1 }
+  }
+  return `syntax error at or near "${sql.split(/\s+/)[0]}" (at character 1)`
 }

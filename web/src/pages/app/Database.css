@@ -1,0 +1,33 @@
+.db {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.db__bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.db__bar .tabs {
+  border-bottom: 0;
+  margin-bottom: -1px;
+}
+.db__bar-actions {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+.db__pick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.db__pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}

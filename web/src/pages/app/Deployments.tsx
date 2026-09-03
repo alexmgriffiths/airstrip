@@ -55,6 +55,7 @@ export function Deployments() {
       {data && data.length > 0 && (
         <DeploymentTimeline
           deployments={data}
+          repo={app.repoFullName}
           branch={app.defaultBranch}
           open={open}
           onToggle={(n) => setOpen(open === n ? null : n)}

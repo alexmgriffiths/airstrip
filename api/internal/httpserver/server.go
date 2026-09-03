@@ -121,6 +121,17 @@ func (s *Server) routes() {
 	m.Handle("DELETE /api/v1/apps/{name}/cache", user(s.withApp(s.handleDisableCache)))
 	m.Handle("GET /api/v1/apps/{name}/audit", user(s.withApp(s.handleAppAudit)))
 
+	// Database and Storage tabs, Redis flush. Each checks the add-on is attached.
+	m.Handle("GET /api/v1/apps/{name}/db/tables", user(s.withApp(s.handleDBTables)))
+	m.Handle("GET /api/v1/apps/{name}/db/tables/{table}/rows", user(s.withApp(s.handleDBRows)))
+	m.Handle("POST /api/v1/apps/{name}/db/query", user(s.withApp(s.handleDBQuery)))
+	m.Handle("GET /api/v1/apps/{name}/storage/objects", user(s.withApp(s.handleStorageList)))
+	m.Handle("GET /api/v1/apps/{name}/storage/object", user(s.withApp(s.handleStorageHead)))
+	m.Handle("POST /api/v1/apps/{name}/storage/presign", user(s.withApp(s.handleStoragePresign)))
+	m.Handle("POST /api/v1/apps/{name}/storage/folders", user(s.withApp(s.handleStorageFolder)))
+	m.Handle("POST /api/v1/apps/{name}/storage/delete", user(s.withApp(s.handleStorageDelete)))
+	m.Handle("POST /api/v1/apps/{name}/cache/flush", user(s.withApp(s.handleCacheFlush)))
+
 	m.Handle("GET /api/v1/admin/users", admin(s.handleAdminUsers))
 	m.Handle("PATCH /api/v1/admin/users/{id}", admin(s.handleAdminSetRole))
 	m.Handle("GET /api/v1/admin/audit", admin(s.handleAdminAudit))
@@ -257,6 +268,8 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, deploy.ErrRepoNotAllowed):
 		writeError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, deploy.ErrNotAttached):
+		writeError(w, http.StatusConflict, err.Error())
 	default:
 		s.log.Error("request failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "something went wrong; the details are in the control plane logs")

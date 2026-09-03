@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	cfntypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	cwtypes "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	cbtypes "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
@@ -37,6 +39,7 @@ type Clients struct {
 	Secrets Secrets
 	Auth    Auth
 	Buckets Buckets
+	Objects Objects
 }
 
 // Load creates real clients from the default credential chain.
@@ -53,6 +56,7 @@ func Load(ctx context.Context, region string) (*Clients, error) {
 		Logs:    &logClient{c: cloudwatchlogs.NewFromConfig(cfg)},
 		Secrets: &secretClient{c: secretsmanager.NewFromConfig(cfg)},
 		Buckets: &bucketClient{c: s3.NewFromConfig(cfg)},
+		Objects: newObjectClient(s3.NewFromConfig(cfg)),
 	}, nil
 }
 
@@ -63,6 +67,8 @@ var ErrNotFound = errors.New("not found")
 
 type SSM interface {
 	PutSecure(ctx context.Context, name, value string, tags map[string]string) error
+	// GetSecure reads one SecureString, decrypted. ErrNotFound if missing.
+	GetSecure(ctx context.Context, name string) (string, error)
 	Delete(ctx context.Context, name string) error
 	DeleteByPrefix(ctx context.Context, prefix string) error
 	ListNames(ctx context.Context, prefix string) ([]string, error)
@@ -92,6 +98,18 @@ func (s *ssmClient) PutSecure(ctx context.Context, name, value string, tags map[
 		})
 	}
 	return nil
+}
+
+func (s *ssmClient) GetSecure(ctx context.Context, name string) (string, error) {
+	out, err := s.c.GetParameter(ctx, &ssm.GetParameterInput{Name: aws.String(name), WithDecryption: aws.Bool(true)})
+	var nf *ssmtypes.ParameterNotFound
+	if errors.As(err, &nf) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return aws.ToString(out.Parameter.Value), nil
 }
 
 func (s *ssmClient) Delete(ctx context.Context, name string) error {
@@ -431,11 +449,41 @@ type Logs interface {
 	// Filter returns lines from a group (optionally one stream prefix) after
 	// `since`, oldest first, up to limit.
 	Filter(ctx context.Context, group, streamPrefix string, since time.Time, limit int) ([]LogLine, error)
+	// Latest returns the most recent lines across the newest streams under a
+	// prefix, oldest first. Used for the first load, where Filter would start
+	// at the beginning of retention.
+	Latest(ctx context.Context, group, streamPrefix string, limit int) ([]LogLine, error)
 	// Stream returns lines from one exact stream, oldest first.
 	Stream(ctx context.Context, group, stream string, limit int) ([]LogLine, error)
 }
 
 type logClient struct{ c *cloudwatchlogs.Client }
+
+// CloudWatch pages are not full: both FilterLogEvents and GetLogEvents may
+// return fewer events than asked, including none, while a token says there
+// is more. Every call here follows the token until it has enough or the
+// service says it is done, with a page cap so a huge stream cannot spin.
+const maxLogPages = 40
+
+func isMissingLogGroup(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "ResourceNotFoundException")
+}
+
+func toLines(events []cwtypes.FilteredLogEvent) []LogLine {
+	lines := make([]LogLine, 0, len(events))
+	for _, ev := range events {
+		lines = append(lines, LogLine{Time: time.UnixMilli(aws.ToInt64(ev.Timestamp)), Message: strings.TrimRight(aws.ToString(ev.Message), "\n")})
+	}
+	return lines
+}
+
+func outputToLines(events []cwtypes.OutputLogEvent) []LogLine {
+	lines := make([]LogLine, 0, len(events))
+	for _, ev := range events {
+		lines = append(lines, LogLine{Time: time.UnixMilli(aws.ToInt64(ev.Timestamp)), Message: strings.TrimRight(aws.ToString(ev.Message), "\n")})
+	}
+	return lines
+}
 
 func (l *logClient) Filter(ctx context.Context, group, streamPrefix string, since time.Time, limit int) ([]LogLine, error) {
 	in := &cloudwatchlogs.FilterLogEventsInput{
@@ -448,36 +496,123 @@ func (l *logClient) Filter(ctx context.Context, group, streamPrefix string, sinc
 	if !since.IsZero() {
 		in.StartTime = aws.Int64(since.UnixMilli() + 1)
 	}
-	out, err := l.c.FilterLogEvents(ctx, in)
+	var lines []LogLine
+	for page := 0; page < maxLogPages; page++ {
+		out, err := l.c.FilterLogEvents(ctx, in)
+		if err != nil {
+			if isMissingLogGroup(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		lines = append(lines, toLines(out.Events)...)
+		if out.NextToken == nil || len(lines) >= limit {
+			break
+		}
+		in.NextToken = out.NextToken
+	}
+	if len(lines) > limit {
+		lines = lines[:limit]
+	}
+	return lines, nil
+}
+
+func (l *logClient) Latest(ctx context.Context, group, streamPrefix string, limit int) ([]LogLine, error) {
+	// The newest few streams: with rolling deployments there is one per
+	// task, and the current and previous tasks cover what people want to see.
+	in := &cloudwatchlogs.DescribeLogStreamsInput{
+		LogGroupName: aws.String(group),
+		OrderBy:      cwtypes.OrderByLastEventTime,
+		Descending:   aws.Bool(true),
+		Limit:        aws.Int32(3),
+	}
+	streams, err := l.c.DescribeLogStreams(ctx, in)
 	if err != nil {
-		if strings.Contains(err.Error(), "ResourceNotFoundException") {
+		if isMissingLogGroup(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	lines := make([]LogLine, 0, len(out.Events))
-	for _, ev := range out.Events {
-		lines = append(lines, LogLine{Time: time.UnixMilli(aws.ToInt64(ev.Timestamp)), Message: strings.TrimRight(aws.ToString(ev.Message), "\n")})
+	var lines []LogLine
+	for _, st := range streams.LogStreams {
+		name := aws.ToString(st.LogStreamName)
+		if streamPrefix != "" && !strings.HasPrefix(name, streamPrefix) {
+			continue
+		}
+		tail, err := l.tail(ctx, group, name, limit)
+		if err != nil {
+			return nil, err
+		}
+		lines = append(lines, tail...)
+	}
+	sort.SliceStable(lines, func(i, j int) bool { return lines[i].Time.Before(lines[j].Time) })
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
+	}
+	return lines, nil
+}
+
+// tail reads the last `limit` events of one stream, walking backwards until
+// the token stops changing.
+func (l *logClient) tail(ctx context.Context, group, stream string, limit int) ([]LogLine, error) {
+	in := &cloudwatchlogs.GetLogEventsInput{
+		LogGroupName:  aws.String(group),
+		LogStreamName: aws.String(stream),
+		Limit:         aws.Int32(int32(limit)),
+		StartFromHead: aws.Bool(false),
+	}
+	var lines []LogLine
+	prev := ""
+	for page := 0; page < maxLogPages; page++ {
+		out, err := l.c.GetLogEvents(ctx, in)
+		if err != nil {
+			if isMissingLogGroup(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		lines = append(outputToLines(out.Events), lines...)
+		next := aws.ToString(out.NextBackwardToken)
+		if next == "" || next == prev || len(lines) >= limit {
+			break
+		}
+		prev = next
+		in.NextToken = out.NextBackwardToken
+	}
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
 	}
 	return lines, nil
 }
 
 func (l *logClient) Stream(ctx context.Context, group, stream string, limit int) ([]LogLine, error) {
-	out, err := l.c.GetLogEvents(ctx, &cloudwatchlogs.GetLogEventsInput{
+	in := &cloudwatchlogs.GetLogEventsInput{
 		LogGroupName:  aws.String(group),
 		LogStreamName: aws.String(stream),
 		Limit:         aws.Int32(int32(limit)),
 		StartFromHead: aws.Bool(true),
-	})
-	if err != nil {
-		if strings.Contains(err.Error(), "ResourceNotFoundException") {
-			return nil, nil
-		}
-		return nil, err
 	}
-	lines := make([]LogLine, 0, len(out.Events))
-	for _, ev := range out.Events {
-		lines = append(lines, LogLine{Time: time.UnixMilli(aws.ToInt64(ev.Timestamp)), Message: strings.TrimRight(aws.ToString(ev.Message), "\n")})
+	var lines []LogLine
+	prev := ""
+	for page := 0; page < maxLogPages; page++ {
+		out, err := l.c.GetLogEvents(ctx, in)
+		if err != nil {
+			if isMissingLogGroup(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		lines = append(lines, outputToLines(out.Events)...)
+		// The forward token repeats itself at the end of the stream.
+		next := aws.ToString(out.NextForwardToken)
+		if next == "" || next == prev || len(lines) >= limit {
+			break
+		}
+		prev = next
+		in.NextToken = out.NextForwardToken
+	}
+	if len(lines) > limit {
+		lines = lines[:limit]
 	}
 	return lines, nil
 }

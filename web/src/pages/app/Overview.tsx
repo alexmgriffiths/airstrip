@@ -2,7 +2,6 @@ import { Link } from 'react-router-dom'
 import { api } from '../../api/client'
 import type { App, AuditEvent } from '../../api/types'
 import { AuditList } from '../../components/AuditList'
-import { shortSha } from '../../lib/slug'
 import { dateTime, duration, relativeTime } from '../../lib/time'
 import { usePoll } from '../../lib/usePoll'
 import { Button } from '../../ui/Button/Button'
@@ -10,6 +9,7 @@ import { Card, CardBody, CardHeader } from '../../ui/Card/Card'
 import { Chip } from '../../ui/Chip/Chip'
 import { DeployStepper } from '../../ui/DeployStepper/DeployStepper'
 import { ErrorNote, Loading } from '../../ui/Feedback/Feedback'
+import { BranchLink, CommitLink, RepoLink } from '../../ui/GitHubLink/GitHubLink'
 import { isInProgress, Status } from '../../ui/Status/Status'
 import { KeyValue } from '../../ui/Table/Table'
 import { useApp } from '../AppDetail'
@@ -61,7 +61,7 @@ export function OverviewBody({
                 <span className="strong">{d.commitMessage || 'No commit message'}</span>
                 <span className="small dim row row--wrap" style={{ gap: '2px 10px' }}>
                   <span>#{d.number}</span>
-                  <span className="mono">{shortSha(d.commitSha)}</span>
+                  <CommitLink repo={app.repoFullName} sha={d.commitSha} />
                   <span>{d.trigger === 'push' ? `pushed to ${app.defaultBranch}` : `${d.trigger} by ${d.triggeredBy}`}</span>
                   <span title={dateTime(d.startedAt)}>{relativeTime(d.startedAt)}</span>
                   <span>{duration(d.startedAt, d.finishedAt)}</span>
@@ -87,8 +87,8 @@ export function OverviewBody({
                     </a>
                   ),
                 },
-                { key: 'Repository', value: <span className="mono">{app.repoFullName}</span> },
-                { key: 'Branch', value: <Chip mono>{app.defaultBranch}</Chip> },
+                { key: 'Repository', value: <RepoLink repo={app.repoFullName} /> },
+                { key: 'Branch', value: <BranchLink repo={app.repoFullName} branch={app.defaultBranch} /> },
                 ...(app.rootDir ? [{ key: 'Root folder', value: <span className="mono">/{app.rootDir}</span> }] : []),
                 { key: 'Framework', value: `${app.framework} · ${app.builder}` },
                 { key: 'Owner', value: app.ownerEmail },

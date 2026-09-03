@@ -149,6 +149,54 @@ type Deployment = {
 | POST | `/api/v1/apps/{name}/cache` | Adds a Redis sidecar to the task and redeploys → `App`. |
 | DELETE | `/api/v1/apps/{name}/cache` | Removes it and redeploys → `App`. |
 | GET | `/api/v1/apps/{name}/audit` | `AuditEvent[]`, newest first. |
+| POST | `/api/v1/apps/{name}/cache/flush` | Empties Redis by restarting the app with the same image → `202 Deployment`. `409` without Redis. |
+
+### Database tab
+
+All require `hasDatabase`; `409` otherwise. The control plane connects with
+the app's own role (its `DATABASE_URL`), so the viewer sees exactly what the
+app sees. Cell values are always strings (Postgres text output) or `null`;
+the type name says how to render them.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/apps/{name}/db/tables` | `Table[]` with columns. Row counts are planner estimates. |
+| GET | `/api/v1/apps/{name}/db/tables/{table}/rows?limit=50&offset=0&sort=col&dir=asc` | `{ table: Table, result: Result, offset }`. `{table}` is `schema.name` or just `name` (public). Max 500 rows. |
+| POST | `/api/v1/apps/{name}/db/query` | `{ "sql": "...", "write": false }` → `Result`. One statement. Read only unless `write`; 5 s statement timeout; 500 rows. Every run lands in the audit log as `db.query` or `db.write` with the statement text. Errors are `400` with the Postgres message. |
+
+```ts
+type Column = { name: string; type: string; nullable: boolean; primaryKey: boolean };
+type Table = { schema: string; name: string; rows: number; sizeBytes: number; columns: Column[] };
+type Result = {
+  columns: { name: string; type: string }[];
+  rows: (string | null)[][];
+  rowCount: number;        // rows returned, or rows affected for a non-SELECT
+  truncated: boolean;      // hit the 500-row cap
+  command: string;         // "SELECT", "UPDATE", ...
+  durationMs: number;
+};
+```
+
+### Storage tab
+
+All require `hasStorage`; `409` otherwise. Listing, folders and deletes go
+through the control plane. Downloads and uploads use presigned URLs: the
+control plane checks ownership, then signs a URL bound to one bucket, one
+key and one method with its own credentials, expiring in minutes. The bytes
+go browser ↔ S3 directly, which is why app buckets carry a CORS rule for the
+control plane's origin.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/apps/{name}/storage/objects?prefix=&token=` | Delimiter listing: `{ bucket, prefix, prefixes: string[], objects: Object[], nextToken }`. 200 per page. |
+| GET | `/api/v1/apps/{name}/storage/object?key=` | `Object` with `contentType` (a HEAD). |
+| POST | `/api/v1/apps/{name}/storage/presign` | `{ key, method: "GET" \| "PUT", contentType?, size? }` → `{ url, method, expiresAt }`. GET lasts 5 min and forces a download; PUT lasts 2 min and must be sent with the same `Content-Type`. Audited as `storage.download` / `storage.upload`. |
+| POST | `/api/v1/apps/{name}/storage/folders` | `{ "prefix": "uploads/2026" }` creates the zero-byte `uploads/2026/` key → `201`. |
+| POST | `/api/v1/apps/{name}/storage/delete` | `{ "keys": [...] }` (max 1000). A key ending in `/` deletes everything under it → `{ deleted }`. Audited with the count and up to 20 keys. |
+
+```ts
+type Object = { key: string; size: number; lastModified: string; etag: string; contentType?: string };
+```
 
 ```ts
 type CreateApp = {

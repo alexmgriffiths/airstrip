@@ -2,7 +2,7 @@
 // and taken from the two apps that actually run on the sandbox, so stories
 // show what the platform looks like rather than lorem ipsum.
 
-import type { AllowRule, App, AuditEvent, Deployment, EnvVar, LogLine, Meta, Plan, Repo, User } from './api/types.ts'
+import type { AllowRule, App, AuditEvent, DbResult, DbTable, Deployment, EnvVar, LogLine, Meta, Plan, Repo, StorageObject, User } from './api/types.ts'
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 
@@ -252,4 +252,135 @@ export const users: User[] = [
   { ...admin, createdAt: minutesAgo(60 * 24 * 9) },
   { ...member, createdAt: minutesAgo(60 * 24 * 6) },
   { id: 'u3', email: 'priya@fufild.com', name: 'Priya Natarajan', role: 'member', createdAt: minutesAgo(60 * 24 * 3), lastSeen: minutesAgo(60 * 24 * 3) },
+]
+
+// --- Database tab -----------------------------------------------------------
+
+export const dbTables: DbTable[] = [
+  {
+    schema: 'public', name: 'accounts', rows: 1204, sizeBytes: 319_488,
+    columns: [
+      { name: 'id', type: 'bigint', nullable: false, primaryKey: true },
+      { name: 'name', type: 'text', nullable: false, primaryKey: false },
+      { name: 'plan', type: 'text', nullable: false, primaryKey: false },
+      { name: 'created_at', type: 'timestamp with time zone', nullable: false, primaryKey: false },
+    ],
+  },
+  {
+    schema: 'public', name: 'items', rows: 18_920, sizeBytes: 9_854_976,
+    columns: [
+      { name: 'id', type: 'bigint', nullable: false, primaryKey: true },
+      { name: 'account_id', type: 'bigint', nullable: false, primaryKey: false },
+      { name: 'name', type: 'text', nullable: true, primaryKey: false },
+      { name: 'amount', type: 'numeric(12,2)', nullable: false, primaryKey: false },
+      { name: 'paid', type: 'boolean', nullable: false, primaryKey: false },
+      { name: 'meta', type: 'jsonb', nullable: true, primaryKey: false },
+      { name: 'created_at', type: 'timestamp with time zone', nullable: false, primaryKey: false },
+    ],
+  },
+  {
+    schema: 'public', name: 'sessions', rows: 311, sizeBytes: 98_304,
+    columns: [
+      { name: 'id', type: 'uuid', nullable: false, primaryKey: true },
+      { name: 'user_id', type: 'bigint', nullable: false, primaryKey: false },
+      { name: 'expires_at', type: 'timestamp with time zone', nullable: false, primaryKey: false },
+    ],
+  },
+  {
+    schema: 'public', name: 'users', rows: 1198, sizeBytes: 286_720,
+    columns: [
+      { name: 'id', type: 'bigint', nullable: false, primaryKey: true },
+      { name: 'email', type: 'text', nullable: false, primaryKey: false },
+      { name: 'name', type: 'text', nullable: true, primaryKey: false },
+      { name: 'role', type: 'text', nullable: false, primaryKey: false },
+      { name: 'verified', type: 'boolean', nullable: false, primaryKey: false },
+      { name: 'created_at', type: 'timestamp with time zone', nullable: false, primaryKey: false },
+    ],
+  },
+]
+
+const names = ['Alex Griffiths', 'Sam Okafor', 'Priya Natarajan', null, 'Ops bot', 'Jordan Lee', 'Mina Haddad', 'Tom Baxter']
+const roles = ['admin', 'member', 'member', 'member', 'service', 'member', 'member', 'member']
+
+export function userRows(offset = 0, limit = 50): (string | null)[][] {
+  return Array.from({ length: limit }, (_, i) => {
+    const n = 1198 - offset - i
+    if (n <= 0) return null
+    const j = (offset + i) % names.length
+    return [
+      String(n),
+      j === 3 ? `test+${n}@fufild.com` : `${(names[j] ?? 'x').split(' ')[0].toLowerCase()}${n % 7 === 0 ? n : ''}@fufild.com`,
+      names[j],
+      roles[j],
+      j === 3 ? 'f' : 't',
+      new Date(Date.now() - (offset + i) * 3_600_000 * 5).toISOString().replace('T', ' ').replace('Z', '+00'),
+    ]
+  }).filter((r): r is (string | null)[] => r !== null)
+}
+
+export function itemRows(offset = 0, limit = 50): (string | null)[][] {
+  const labels = ['Invoice 2026-09 draft', 'Retainer', null, 'Consulting, August', 'Hosting', 'Design sprint', 'Support plan']
+  return Array.from({ length: limit }, (_, i) => {
+    const n = 18_920 - offset - i
+    if (n <= 0) return null
+    const j = (offset + i) % labels.length
+    return [
+      String(n),
+      String(7 + ((offset + i) % 40)),
+      labels[j],
+      (((offset + i) * 137) % 9000 + 50).toFixed(2),
+      j % 3 === 0 ? 'f' : 't',
+      j === 1 ? '{"tags": ["monthly"], "po": null}' : null,
+      new Date(Date.now() - (offset + i) * 1_800_000).toISOString().replace('T', ' ').replace('Z', '+00'),
+    ]
+  }).filter((r): r is (string | null)[] => r !== null)
+}
+
+export const usersResult: DbResult = {
+  columns: dbTables[3].columns.map((c) => ({ name: c.name, type: c.type })),
+  rows: userRows(0, 50),
+  rowCount: 50,
+  truncated: true,
+  command: 'SELECT',
+  durationMs: 9,
+}
+
+export const itemsResult: DbResult = {
+  columns: dbTables[1].columns.map((c) => ({ name: c.name, type: c.type })),
+  rows: itemRows(0, 50),
+  rowCount: 50,
+  truncated: true,
+  command: 'SELECT',
+  durationMs: 14,
+}
+
+export const aggregateResult: DbResult = {
+  columns: [
+    { name: 'email', type: 'text' },
+    { name: 'items', type: 'bigint' },
+  ],
+  rows: [
+    ['alex@fufild.com', '412'],
+    ['sam@fufild.com', '96'],
+    ['priya@fufild.com', '3'],
+  ],
+  rowCount: 3,
+  truncated: false,
+  command: 'SELECT',
+  durationMs: 12,
+}
+
+// --- Storage tab ------------------------------------------------------------
+
+export const storageBucket = 'runway-app-echo-416417338600'
+
+export const storageObjects: StorageObject[] = [
+  { key: 'uploads/logo-fufild.png', size: 49_357, lastModified: minutesAgo(120), etag: '9f3c1a', contentType: 'image/png' },
+  { key: 'uploads/export-2026-09-02.csv', size: 1_992_294, lastModified: minutesAgo(60 * 26), etag: 'b21e77', contentType: 'text/csv' },
+  { key: 'uploads/avatar-u1198.jpg', size: 217_088, lastModified: minutesAgo(60 * 72), etag: 'c0ffee', contentType: 'image/jpeg' },
+  { key: 'uploads/invoices/inv-0912.pdf', size: 88_120, lastModified: minutesAgo(60 * 5), etag: 'd4d4d4', contentType: 'application/pdf' },
+  { key: 'uploads/invoices/inv-0913.pdf', size: 91_004, lastModified: minutesAgo(60 * 4), etag: 'e5e5e5', contentType: 'application/pdf' },
+  { key: 'exports/2026-08.json', size: 4_120_100, lastModified: minutesAgo(60 * 24 * 5), etag: 'f6f6f6', contentType: 'application/json' },
+  { key: 'exports/2026-09.json', size: 2_003_320, lastModified: minutesAgo(60 * 24 * 1), etag: 'a7a7a7', contentType: 'application/json' },
+  { key: 'README.md', size: 1_204, lastModified: minutesAgo(60 * 24 * 6), etag: '111111', contentType: 'text/markdown' },
 ]

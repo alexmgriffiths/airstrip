@@ -24,13 +24,18 @@ export const Size: Story = { args: { id: 'x', title: '' }, render: () => <SizeSe
 export const Variables: Story = { args: { id: 'x', title: '' }, render: () => <VariablesSection vars={fx.envVars} onSave={wait} onRemove={wait} /> }
 export const VariablesEmpty: Story = { args: { id: 'x', title: '' }, render: () => <VariablesSection vars={[]} onSave={wait} onRemove={wait} /> }
 export const AddOns: Story = { args: { id: 'x', title: '' }, render: () => <AddOnsSection app={fx.echo} onProvisionDatabase={wait} onCache={wait} onStorage={wait} /> }
+export const AddOnsRedis: Story = {
+  args: { id: 'x', title: '' },
+  render: () => <AddOnsSection app={{ ...fx.echo, hasCache: true }} onProvisionDatabase={wait} onCache={wait} onFlushCache={wait} onStorage={wait} />,
+}
 export const AddOnsAllAttached: Story = {
   args: { id: 'x', title: '' },
   render: () => (
     <AddOnsSection
-      app={{ ...fx.echo, hasCache: true, hasStorage: true, storageRetentionDays: 0, storageBucket: 'runway-sandbox-echo-a1b2c3' }}
+      app={{ ...fx.echo, hasCache: true, hasStorage: true, storageRetentionDays: 0, storageBucket: fx.storageBucket }}
       onProvisionDatabase={wait}
       onCache={wait}
+      onFlushCache={wait}
       onStorage={wait}
     />
   ),
