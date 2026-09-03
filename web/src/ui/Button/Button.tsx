@@ -37,7 +37,7 @@ function classes({ variant = 'secondary', size = 'md', block, loading, className
 }
 
 /**
- * The one button. `primary` is the accent-coloured call to action (one per
+ * The one button. `primary` is the accent-colored call to action (one per
  * view), `secondary` is the default outlined button, `ghost` has no frame,
  * `danger` is for destructive actions. Renders a router Link with `to`, an
  * anchor with `href`, otherwise a real button.

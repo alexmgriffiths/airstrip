@@ -210,7 +210,7 @@ func orLater(fix string) string {
 }
 
 // withArticle prefixes a scanner's title ("AWS Access Key ID") with "A" or
-// "An", leaving its capitalisation alone.
+// "An", leaving its capitalization alone.
 func withArticle(title, fallback string) string {
 	title = strings.TrimSpace(title)
 	if title == "" {

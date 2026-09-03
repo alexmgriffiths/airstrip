@@ -11,7 +11,7 @@ import '../src/index.css'
 const preview: Preview = {
   globalTypes: {
     theme: {
-      description: 'Colour scheme',
+      description: 'Color scheme',
       toolbar: {
         title: 'Theme',
         icon: 'mirror',

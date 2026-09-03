@@ -1,6 +1,6 @@
 import './Skeleton.css'
 
-/** A grey placeholder in the shape of what is coming. */
+/** A gray placeholder in the shape of what is coming. */
 export function Skeleton({ width = '100%', height = 14, radius = 4, className }: { width?: number | string; height?: number | string; radius?: number; className?: string }) {
   return <span className={`sk${className ? ` ${className}` : ''}`} style={{ width, height, borderRadius: radius }} aria-hidden="true" />
 }

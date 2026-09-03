@@ -37,7 +37,7 @@ type Column struct {
 type Table struct {
 	Schema    string   `json:"schema"`
 	Name      string   `json:"name"`
-	Rows      int64    `json:"rows"` // planner estimate, -1 when never analysed
+	Rows      int64    `json:"rows"` // planner estimate, -1 when never analyzed
 	SizeBytes int64    `json:"sizeBytes"`
 	Columns   []Column `json:"columns"`
 }

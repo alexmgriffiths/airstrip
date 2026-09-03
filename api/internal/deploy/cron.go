@@ -248,7 +248,7 @@ func templateJobs(app domain.App, jobs []domain.CronJob) []stacktemplate.Job {
 // shell and the CNB launcher sets the buildpack environment up around
 // whatever is run, so "sh -c" gives people the command line they expect.
 // A Dockerfile image may be distroless, so its command is exec'd directly,
-// split on whitespace with quotes honoured.
+// split on whitespace with quotes honored.
 func jobCommand(app domain.App, j domain.CronJob) []string {
 	cmd := j.Command
 	if app.Kind == domain.AppKindJob && j.Name == domain.JobAppRunName {

@@ -14,7 +14,7 @@ import './AppHeader.css'
 
 /**
  * The white band at the top of an app page: name, address, status, and the
- * labelled stepper while a deployment is in flight or has just failed. A
+ * labeled stepper while a deployment is in flight or has just failed. A
  * job app has no address: the schedule sits where the address would, and is
  * editable in place, next to the last run and a Run now button.
  */

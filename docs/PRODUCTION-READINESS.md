@@ -61,7 +61,7 @@ customer-facing.
 ### `runway-sandbox-platform`
 
 Good: Container Insights on, FARGATE and FARGATE_SPOT capacity providers.
-CDK warns that `ContainerInsights` is deprecated in favour of
+CDK warns that `ContainerInsights` is deprecated in favor of
 `ContainerInsightsV2`; the enhanced tier costs more, leave as is.
 
 ### `runway-sandbox-cert`
@@ -185,7 +185,7 @@ intrusive:
 | VPC flow logs | Every connection: source task IP, destination IP, port, bytes, accepted or rejected. No names. | Cents/month at this size | On, 90 days |
 | Resolver DNS query logs | Every name a task looked up, when, and what it resolved to. Attributable by source IP. | Cents/month | On, 90 days |
 | Egress tab (control plane, admins only) | The two logs joined on the app's task addresses: hostnames with lookup counts, endpoints with bytes, per app, 1h to 7d. App owners never see it. | Logs Insights, ~$0.005/GB scanned per query | Built |
-| Egress proxy (Squid/Envoy) with `HTTP_PROXY` injected into tasks | Full URL for plain HTTP; for HTTPS only the `CONNECT host:port` line. Can also deny by hostname. | ~$10/mo on Fargate, plus every app must honour the proxy variables | Not built |
+| Egress proxy (Squid/Envoy) with `HTTP_PROXY` injected into tasks | Full URL for plain HTTP; for HTTPS only the `CONNECT host:port` line. Can also deny by hostname. | ~$10/mo on Fargate, plus every app must honor the proxy variables | Not built |
 | TLS interception (proxy with its own CA) | Paths and bodies inside HTTPS. | Breaks certificate pinning, needs the CA in every image, and turns the proxy into a place where everyone's plaintext exists | Not recommended |
 | Network Firewall with SNI logging | Hostname per TLS connection even without DNS, and can block. | ~$300/mo | Not worth it here |
 

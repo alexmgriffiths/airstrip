@@ -363,7 +363,7 @@ type AuditEvent = {
 | DELETE | `/api/v1/admin/allowlist/{pattern}` | **admin**. `204`. |
 | GET | `/api/v1/admin/allowlist/requests` | **admin**. `AllowRequest[]`: repositories people asked for in the last 30 days that no rule matches yet and nobody dismissed since, one per repository, newest first. |
 | GET | `/api/v1/admin/scan-allowlist` | **admin**. `ScanAllow[]`. |
-| POST | `/api/v1/admin/scan-allowlist` | **admin**. `{ "id": "CVE-2023-44270", "note": "why", "appName"?: string, "deployment"?: number }` → `ScanAllow[]`. Upserts; ids normalised. Audited as `scan.allow`. |
+| POST | `/api/v1/admin/scan-allowlist` | **admin**. `{ "id": "CVE-2023-44270", "note": "why", "appName"?: string, "deployment"?: number }` → `ScanAllow[]`. Upserts; ids normalized. Audited as `scan.allow`. |
 | DELETE | `/api/v1/admin/scan-allowlist/{id}` | **admin**. `204`. Audited as `scan.unallow`. |
 | POST | `/api/v1/admin/allowlist/requests/dismiss` | **admin**. `{ "repo": "org/name" }` closes the request without allowing it → `204`. Audited as `allowlist.dismiss`; a newer request for the same repository shows again. |
 

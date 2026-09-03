@@ -73,7 +73,7 @@ export function stepsFor(d: Deployment | null | undefined): Step[] {
 }
 
 /**
- * The labelled stepper from the design wizard: every phase named, ticks as
+ * The labeled stepper from the design wizard: every phase named, ticks as
  * they complete, the failing one marked in red. Non-engineers learn what a
  * deployment is by watching one.
  */

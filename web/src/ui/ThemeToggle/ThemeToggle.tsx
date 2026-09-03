@@ -21,7 +21,7 @@ export function ThemeToggle({ value, onChange }: { value?: Theme; onChange?: (t:
     onChange?.(t)
   }
   return (
-    <div className="theme" role="radiogroup" aria-label="Colour scheme">
+    <div className="theme" role="radiogroup" aria-label="Color scheme">
       {OPTIONS.map((o) => (
         <button key={o.value} type="button" role="radio" aria-checked={current === o.value} className={`theme__btn${current === o.value ? ' is-on' : ''}`} title={o.title} onClick={() => set(o.value)}>
           <span aria-hidden="true">{o.glyph}</span>

@@ -27,12 +27,12 @@ server middleware, so none of it ships in the build.
 ## Design
 
 Decided in the design wizard on 2026-09-02, recorded in `src/styles/tokens.css`:
-Inter + JetBrains Mono, an ultramarine accent, "Fog" neutrals (cool grey
+Inter + JetBrains Mono, an ultramarine accent, "Fog" neutrals (cool gray
 field, white cards, soft shadow), 8px radius with an accent primary button,
 light and dark. Brand-adjacent rather than branded: the Fufild mark sits in
 the corner and nowhere else. Reference product for density and layout: Vercel.
 
-Status colours (green / amber / red / blue) are separate from the accent and
+Status colors (green / amber / red / blue) are separate from the accent and
 never change with it.
 
 ## Components first
@@ -46,7 +46,7 @@ component and check it in Storybook before touching a page.
 ```
 src/
   api/          typed fetch client + types mirrored from docs/API.md
-  styles/       tokens.css (every colour, radius, font) and base.css (reset, utilities)
+  styles/       tokens.css (every color, radius, font) and base.css (reset, utilities)
   ui/           one folder per component: Thing.tsx, Thing.css, Thing.stories.tsx
   components/   feature pieces built from ui/: Session, Shell, AppHeader,
                 DeploymentTimeline, AuditList, BuildLog, settings/ sections
@@ -63,7 +63,7 @@ src/
 |---|---|
 | `/` | Apps board: one card per app. Polls while any deployment is in flight. |
 | `/new` | Three-step wizard: pick a repository, configure (detection fills the form), confirm the read-back, create. |
-| `/apps/:name` | App header (name, address, status, labelled stepper while deploying) with tabs. |
+| `/apps/:name` | App header (name, address, status, labeled stepper while deploying) with tabs. |
 | `/apps/:name` | Overview: latest deployment, address and source, what is attached, recent activity. |
 | `/apps/:name/deployments` | Deployment timeline with build logs and rollback. A build the security scan blocked shows each finding in plain words with the fix; admins can allow a vulnerability id from there and rebuild. |
 | `/apps/:name/logs` | Runtime logs with follow mode. |

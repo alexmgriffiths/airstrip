@@ -12,7 +12,7 @@ export function Timeline({ children, ariaLabel }: { children: ReactNode; ariaLab
 }
 
 /**
- * One node on the rail: a coloured dot, a mono number, a title line, a meta
+ * One node on the rail: a colored dot, a mono number, a title line, a meta
  * line, optional trailing content on the right, and an expandable body.
  * Clicking the head toggles the body when `onToggle` is given.
  */

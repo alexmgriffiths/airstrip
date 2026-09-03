@@ -99,6 +99,9 @@ phases:
             if [[ "${BUILDER}" == static ]]; then
               BUILDER_IMAGE="${MIRROR}:${PAKETO_BUILDER}"
               RUN_IMAGE="${MIRROR}:${PAKETO_RUN}"
+              # Paketo's npm buildpack sets NODE_ENV=development for the build step;
+              # Next's static export (and others) fail under it. Pin production.
+              PACK_ENV_ARGS+=(--env "NODE_ENV=production")
               # Forward every BP_* variable the control plane set.
               while IFS='=' read -r k v; do
                 [[ "$k" == BP_* ]] && PACK_ENV_ARGS+=(--env "$k=$v")

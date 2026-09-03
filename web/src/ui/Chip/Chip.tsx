@@ -3,7 +3,7 @@ import './Chip.css'
 
 export type ChipTone = 'neutral' | 'ok' | 'warn' | 'bad' | 'info' | 'accent'
 
-/** A small labelled pill: attached add-ons, branches, roles, stages. */
+/** A small labeled pill: attached add-ons, branches, roles, stages. */
 export function Chip({
   tone = 'neutral',
   mono,

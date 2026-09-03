@@ -31,7 +31,7 @@ export function Loading({ children = 'Loading' }: { children?: ReactNode }) {
   )
 }
 
-/** A centred invitation to act, for lists with nothing in them yet. */
+/** A centered invitation to act, for lists with nothing in them yet. */
 export function EmptyState({
   title,
   body,

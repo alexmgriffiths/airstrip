@@ -1,9 +1,9 @@
 /* Runway design tokens.
    Picked in the design wizard (2026-09-02): Inter + JetBrains Mono, an
    ultramarine accent, "Fog" neutrals (cool grey field, white cards, a soft
-   shadow) and soft 8px shapes with an accent-coloured primary button.
-   Status colours are fixed and separate from the accent. Everything below is
-   referenced by name; components never hard-code a colour. */
+   shadow) and soft 8px shapes with an accent-colored primary button.
+   Status colors are fixed and separate from the accent. Everything below is
+   referenced by name; components never hard-code a color. */
 
 :root {
   color-scheme: light dark;

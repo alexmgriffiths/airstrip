@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import './Form.css'
 
-/** A labelled on/off toggle. The hint explains the consequence, not the mechanism. */
+/** A labeled on/off toggle. The hint explains the consequence, not the mechanism. */
 export function Switch({
   checked,
   onChange,

@@ -2,7 +2,7 @@ import type { HTMLAttributes, ReactNode } from 'react'
 import './Card.css'
 
 /**
- * A white surface on the grey field. Cards are the unit of grouping on the
+ * A white surface on the gray field. Cards are the unit of grouping on the
  * platform; a card has an optional header row, a body, and an optional
  * footer that sits on a tinted strip (where a section's Save button lives).
  */
