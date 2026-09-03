@@ -14,7 +14,7 @@ no Redis, no per-tenant placeholders, plus four new stacks (`oidc`,
 
 | Stack | Contents |
 |---|---|
-| `runway-sandbox-network` | VPC, public / private / isolated subnets, one NAT, S3 gateway endpoint, flow logs (all traffic, CloudWatch, 30 days). No interface endpoints (NAT carries the few MB/day of AWS API traffic) |
+| `runway-sandbox-network` | VPC, public / private / isolated subnets, one NAT, S3 gateway endpoint, VPC flow logs and Route 53 Resolver DNS query logs (both to CloudWatch, 90 days; the egress evidence behind the Egress tab). No interface endpoints (NAT carries the few MB/day of AWS API traffic) |
 | `runway-sandbox-platform` | ECS cluster `runway-sandbox`, Cloud Map namespace |
 | `runway-sandbox-cert` | Wildcard ACM certificate for `sandbox.fufild.com` + `*.sandbox.fufild.com`, DNS-validated, retained on delete. Free. |
 | `runway-sandbox-edge` | Internet-facing ALB (deletion-protected), HTTP→HTTPS, HTTPS listener with the imported `*.sandbox.fufild.com` cert, 404 default, access logs kept 90 days |

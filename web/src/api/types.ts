@@ -192,4 +192,15 @@ export type MetricsResult = {
   series: { cpu: MetricPoint[]; memory: MetricPoint[]; requests: MetricPoint[]; errors5xx: MetricPoint[] }
   deployments: MetricMarker[]
 }
+export type EgressHost = { name: string; queries: number; failed: number; lastSeen: string; addresses: string[] }
+export type EgressConnection = { address: string; port: number; protocol: string; host: string; bytes: number; flows: number; lastSeen: string }
+export type EgressResult = {
+  range: MetricRangeName
+  start: string
+  end: string
+  enabled: boolean
+  taskIps: string[]
+  hosts: EgressHost[]
+  connections: EgressConnection[]
+}
 export type NotificationsStatus = { slackConfigured: boolean }

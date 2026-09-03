@@ -360,6 +360,8 @@ async function handle(m: string, p: string, url: URL, req: IncomingMessage, res:
 
     // ---- metrics + notify
     if (rest === 'metrics') return send(res, 200, fx.metricsFor((url.searchParams.get('range') as '1h') || '1h', name.length))
+    if (rest === 'egress' && state.me.role !== 'admin') return err(res, 403, 'Admins only.')
+    if (rest === 'egress') return send(res, 200, fx.egressFor((url.searchParams.get('range') as '1h') || '1h', name.length))
     if (rest === 'notify' && m === 'PUT') {
       const b = await body(req)
       a.notify = !!b.on

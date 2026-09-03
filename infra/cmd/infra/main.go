@@ -130,6 +130,9 @@ func main() {
 		DexClientSecret:    dex.ClientSecret,
 		DexGRPCEndpoint:    dex.GRPCEndpoint,
 		DexSecurityGroupId: *dex.SecurityGroup.SecurityGroupId(),
+		FlowLogGroup:       net.FlowLogGroup,
+		DnsLogGroup:        net.DnsLogGroup,
+		VpcCidr:            net.VpcCidr,
 	})
 
 	app.Synth(nil)

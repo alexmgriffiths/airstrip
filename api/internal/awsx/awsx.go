@@ -43,6 +43,7 @@ type Clients struct {
 	Buckets Buckets
 	Objects Objects
 	Metrics Metrics
+	Egress  Egress
 }
 
 // Load creates real clients from the default credential chain.
@@ -61,6 +62,7 @@ func Load(ctx context.Context, region string) (*Clients, error) {
 		Buckets: &bucketClient{c: s3.NewFromConfig(cfg)},
 		Objects: newObjectClient(s3.NewFromConfig(cfg)),
 		Metrics: &metricClient{cw: cloudwatch.NewFromConfig(cfg), ecs: ecs.NewFromConfig(cfg)},
+		Egress:  &egressClient{ecs: ecs.NewFromConfig(cfg), logs: cloudwatchlogs.NewFromConfig(cfg)},
 	}, nil
 }
 

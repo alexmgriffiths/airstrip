@@ -2,7 +2,7 @@
 // and taken from the two apps that actually run on the sandbox, so stories
 // show what the platform looks like rather than lorem ipsum.
 
-import type { AllowRule, App, AuditEvent, DbResult, DbTable, Deployment, EnvVar, LogLine, Meta, MetricRangeName, MetricsResult, Plan, Repo, StorageObject, User } from './api/types.ts'
+import type { AllowRule, App, AuditEvent, DbResult, DbTable, Deployment, EgressConnection, EgressHost, EgressResult, EnvVar, LogLine, Meta, MetricRangeName, MetricsResult, Plan, Repo, StorageObject, User } from './api/types.ts'
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
 
@@ -419,4 +419,32 @@ export function metricsFor(range: MetricRangeName, seed = 7): MetricsResult {
       { number: 15, at: new Date(end - length * 1000 * 0.2).toISOString(), status: 'live' },
     ],
   }
+}
+
+/** Deterministic egress sample for one range: what a small Next app talks to. */
+export function egressFor(range: MetricRangeName, seed = 3): EgressResult {
+  const { length } = RANGES[range]
+  const end = Math.floor(Date.now() / 60_000) * 60_000
+  const start = end - length * 1000
+  const scale = Math.max(1, Math.round(length / 3600))
+  const at = (f: number) => new Date(end - length * 1000 * f).toISOString()
+  const n = (base: number, k: number) => Math.round(base * scale * (0.6 + 0.4 * Math.abs(Math.sin(seed * k))))
+  const hosts: EgressHost[] = [
+    { name: 'api.openai.com', queries: n(41, 1), failed: 0, lastSeen: at(0.01), addresses: ['104.18.32.47', '172.64.155.209'] },
+    { name: 'hooks.slack.com', queries: n(12, 2), failed: 0, lastSeen: at(0.08), addresses: ['3.5.30.240'] },
+    { name: 'api.github.com', queries: n(9, 3), failed: 0, lastSeen: at(0.2), addresses: ['140.82.113.5'] },
+    { name: 'sts.us-east-1.amazonaws.com', queries: n(6, 4), failed: 0, lastSeen: at(0.3), addresses: ['52.46.152.216'] },
+    { name: 'runway-app-invoices-416417338600.s3.us-east-1.amazonaws.com', queries: n(5, 5), failed: 0, lastSeen: at(0.35), addresses: ['52.217.203.1'] },
+    { name: 'metrics.example-analytics.io', queries: n(3, 6), failed: n(3, 6), lastSeen: at(0.5), addresses: [] },
+  ]
+  const connections: EgressConnection[] = [
+    { address: '104.18.32.47', port: 443, protocol: 'tcp', host: 'api.openai.com', bytes: n(1_850_000, 7), flows: n(38, 8), lastSeen: at(0.01) },
+    { address: '172.64.155.209', port: 443, protocol: 'tcp', host: 'api.openai.com', bytes: n(420_000, 9), flows: n(11, 10), lastSeen: at(0.12) },
+    { address: '3.5.30.240', port: 443, protocol: 'tcp', host: 'hooks.slack.com', bytes: n(38_000, 11), flows: n(12, 12), lastSeen: at(0.08) },
+    { address: '140.82.113.5', port: 443, protocol: 'tcp', host: 'api.github.com', bytes: n(96_000, 13), flows: n(9, 14), lastSeen: at(0.2) },
+    { address: '52.46.152.216', port: 443, protocol: 'tcp', host: 'sts.us-east-1.amazonaws.com', bytes: n(14_000, 15), flows: n(6, 16), lastSeen: at(0.3) },
+    { address: '52.217.203.1', port: 443, protocol: 'tcp', host: 'runway-app-invoices-416417338600.s3.us-east-1.amazonaws.com', bytes: n(2_400_000, 17), flows: n(5, 18), lastSeen: at(0.35) },
+    { address: '198.51.100.23', port: 8443, protocol: 'tcp', host: '', bytes: n(7_300, 19), flows: n(2, 20), lastSeen: at(0.7) },
+  ]
+  return { range, start: new Date(start).toISOString(), end: new Date(end).toISOString(), enabled: true, taskIps: ['10.50.12.41', '10.50.44.7'], hosts, connections }
 }

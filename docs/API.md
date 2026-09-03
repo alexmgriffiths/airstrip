@@ -156,6 +156,7 @@ type Deployment = {
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/api/v1/apps/{name}/metrics?range=1h\|6h\|24h\|7d` | `{ range, periodSeconds, start, end, series: { cpu, memory, requests, errors5xx }, deployments }`. `cpu`/`memory` are percent of the task's allocation (ECS averages); `requests`/`errors5xx` are ALB counts per bucket. Each series is `{ t, v }[]`; `deployments` marks when each rollout went live. |
+| GET | `/api/v1/apps/{name}/egress?range=1h\|6h\|24h\|7d` | **admin**. `{ range, start, end, enabled, taskIps, hosts, connections }`: what the app's tasks looked up (`hosts: { name, queries, failed, lastSeen, addresses }[]`) and connected to outside the VPC (`connections: { address, port, protocol, host, bytes, flows, lastSeen }[]`), from the DNS query and VPC flow logs joined on the task addresses (`taskIps`). Paths inside HTTPS are not visible. Runs two Logs Insights queries, so allow several seconds. `enabled` is false when the log groups are not wired in. |
 | PUT | `/api/v1/apps/{name}/notify` | `{ "on": false }` opts the app out of deploy notifications → `App`. |
 | GET | `/api/v1/admin/notifications` | **admin**. `{ slackConfigured }`. The webhook itself is never returned. |
 | PUT | `/api/v1/admin/notifications/slack` | **admin**. `{ "webhookUrl": "https://hooks.slack.com/…" }` stores it in SSM; `""` removes it. |

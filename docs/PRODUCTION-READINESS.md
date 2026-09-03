@@ -20,7 +20,7 @@ plane. Nothing is deployed until it is pushed.
 | Area | Change | Why |
 |---|---|---|
 | `data` | Multi-AZ on; backups 7 → 14 days; `rds.force_ssl=1` parameter group; Postgres log exported to CloudWatch (30 days); tags copied to snapshots | One instance holds every app's data. Snapshot-on-delete and deletion protection were already set. |
-| `network` | VPC flow logs (all traffic) to CloudWatch, 30 days | Incident reconstruction. GuardDuty reads flow logs through its own channel; this copy is ours. |
+| `network` | VPC flow logs (all traffic) and Route 53 Resolver DNS query logs to CloudWatch, 90 days; the control plane joins them per app on a new Egress tab | Egress evidence: which hostnames and endpoints each app's tasks talked to. GuardDuty reads flow logs through its own channel; these copies are ours. |
 | `edge` | ALB deletion protection; access logs kept 90 days instead of 30 | Every hostname resolves to this one ALB. |
 | `dex` + `control-plane` | The Dex gRPC port was open to the whole VPC CIDR. It is now reachable only from the control plane's security group (the rule is added by the control-plane stack, same pattern as the database SG). | The gRPC API is plaintext and unauthenticated; anything that could reach it could rewrite the OAuth client every gated app signs in through. App tasks share the VPC. |
 | `dex`, `control-plane`, per-app template | `MinimumHealthyPercent` 0 → 100 | A roll no longer stops the only task before the replacement is healthy. Apps stop going dark on every push. |
@@ -48,7 +48,8 @@ plane. Nothing is deployed until it is pushed.
 ### `runway-sandbox-network`
 
 Good: 10.50.0.0/16, three AZs, isolated subnets for RDS, S3 gateway
-endpoint, no interface endpoints by measurement. Added flow logs.
+endpoint, no interface endpoints by measurement. Added flow logs and DNS
+query logs (see "Egress evidence" below).
 
 Open, decision: **one NAT gateway.** Ingress is multi-AZ (the ALB), but all
 egress (apps calling out, ECR pulls, SSM, CloudWatch) goes through one NAT
@@ -174,6 +175,25 @@ now defaults it on when a database is attached; the API still accepts
 force it on when storage or a database is attached later in Settings) is a
 product decision. Recommendation: leave it a default for now; the audit log
 shows who turned it off.
+
+## Egress evidence
+
+What can be logged about traffic leaving an app, from cheapest to most
+intrusive:
+
+| Layer | What it shows | Cost | Status |
+|---|---|---|---|
+| VPC flow logs | Every connection: source task IP, destination IP, port, bytes, accepted or rejected. No names. | Cents/month at this size | On, 90 days |
+| Resolver DNS query logs | Every name a task looked up, when, and what it resolved to. Attributable by source IP. | Cents/month | On, 90 days |
+| Egress tab (control plane, admins only) | The two logs joined on the app's task addresses: hostnames with lookup counts, endpoints with bytes, per app, 1h to 7d. App owners never see it. | Logs Insights, ~$0.005/GB scanned per query | Built |
+| Egress proxy (Squid/Envoy) with `HTTP_PROXY` injected into tasks | Full URL for plain HTTP; for HTTPS only the `CONNECT host:port` line. Can also deny by hostname. | ~$10/mo on Fargate, plus every app must honour the proxy variables | Not built |
+| TLS interception (proxy with its own CA) | Paths and bodies inside HTTPS. | Breaks certificate pinning, needs the CA in every image, and turns the proxy into a place where everyone's plaintext exists | Not recommended |
+| Network Firewall with SNI logging | Hostname per TLS connection even without DNS, and can block. | ~$300/mo | Not worth it here |
+
+So: hostnames and endpoints yes, paths inside HTTPS no. For "did this app
+send data to X", hostname plus bytes is the useful evidence anyway. Ingress
+is already covered end to end by the ALB access logs (client IP, host,
+path, status, per request, 90 days).
 
 ## Account level (outside CDK)
 

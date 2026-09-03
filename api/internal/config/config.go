@@ -65,6 +65,13 @@ type Config struct {
 	SSMAppsRoot      string // /runway/sandbox/apps
 	SSMBuildTokens   string // /runway/sandbox/build/tokens
 
+	// Egress evidence for the per-app Egress tab: the VPC flow log and
+	// Route 53 Resolver query log groups (network stack), and the VPC CIDR
+	// so in-VPC traffic can be left out. All optional; the tab says so.
+	FlowLogGroup string
+	DnsLogGroup  string
+	VpcCIDR      string
+
 	// Sign-in gating for apps (ALB authenticate-oidc against the self-hosted
 	// Dex OIDC broker, which federates to Google). Optional.
 	DexIssuer          string // https://dex.{baseDomain}
@@ -123,6 +130,9 @@ func Load() (Config, error) {
 		AlbSgID:          os.Getenv("ALB_SG_ID"),
 		DbSgID:           os.Getenv("DB_SG_ID"),
 		AppStackRoleArn:  os.Getenv("APP_STACK_ROLE_ARN"),
+		FlowLogGroup:     os.Getenv("FLOW_LOG_GROUP"),
+		DnsLogGroup:      os.Getenv("DNS_LOG_GROUP"),
+		VpcCIDR:          os.Getenv("VPC_CIDR"),
 		SSMAppsRoot:      envOr("SSM_APPS_ROOT", "/"+platform+"/"+stage+"/apps"),
 		SSMBuildTokens:   envOr("SSM_BUILD_TOKENS", "/"+platform+"/"+stage+"/build/tokens"),
 

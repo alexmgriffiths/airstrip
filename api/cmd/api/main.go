@@ -21,6 +21,7 @@ import (
 	"runway/api/internal/awsx"
 	"runway/api/internal/config"
 	"runway/api/internal/deploy"
+	"runway/api/internal/egress"
 	"runway/api/internal/ghapp"
 	"runway/api/internal/httpserver"
 	"runway/api/internal/store"
@@ -97,6 +98,7 @@ func main() {
 	}
 
 	dep := deploy.New(cfg, st, gh, clients, prov, logger)
+	eg := egress.New(cfg, st, clients, logger)
 	if err := dep.EnsureAuth(ctx); err != nil {
 		logger.Warn("sign-in gating setup failed; apps cannot require sign-in until fixed", "err", err)
 	}
@@ -106,6 +108,7 @@ func main() {
 	deps := httpserver.Deps{
 		Store:  st,
 		Deploy: dep,
+		Egress: eg,
 		GitHub: gh,
 		Google: google,
 		Ready: func() error {
@@ -126,6 +129,8 @@ func main() {
 	// Drop SQL console statement text from audit_log once it is older than
 	// store.AuditSQLRetention; the rest of the row stays.
 	go st.RunAuditRetention(ctx, logger, 6*time.Hour)
+	// Record each app's task addresses so egress logs can be attributed later.
+	go eg.TrackLoop(ctx, time.Minute)
 
 	httpSrv := &http.Server{
 		Addr:              ":" + cfg.Port,

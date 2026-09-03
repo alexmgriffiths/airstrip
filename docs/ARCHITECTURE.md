@@ -54,7 +54,7 @@ read-only to everything else. Publishes its outputs to SSM under
 
 | Stack | Contents |
 |---|---|
-| `runway-sandbox-network` | VPC 10.50.0.0/16, public / private / isolated subnets (ALB and RDS require two AZs; subnets are free), one NAT, free S3 gateway endpoint, VPC flow logs (all traffic) to CloudWatch for 30 days. No interface endpoints: measured traffic was a few MB/day, cents via NAT versus ~$7/AZ/month each. |
+| `runway-sandbox-network` | VPC 10.50.0.0/16, public / private / isolated subnets (ALB and RDS require two AZs; subnets are free), one NAT, free S3 gateway endpoint, VPC flow logs (all traffic) and Route 53 Resolver DNS query logs to CloudWatch for 90 days: the egress evidence behind each app's Egress tab. No interface endpoints: measured traffic was a few MB/day, cents via NAT versus ~$7/AZ/month each. |
 | `runway-sandbox-platform` | ECS cluster `runway-sandbox` with Container Insights and FARGATE/FARGATE_SPOT capacity providers, Cloud Map namespace `runway-sandbox.local`. |
 | `runway-sandbox-cert` | Wildcard ACM certificate, DNS-validated, retained on delete. |
 | `runway-sandbox-edge` | Internet-facing ALB with deletion protection, HTTP→HTTPS redirect, HTTPS listener with the wildcard cert, TLS 1.3 policy, 404 default, access logs to S3 for 90 days. |
@@ -83,6 +83,7 @@ Stdlib-only HTTP server. Packages:
 | `awsx` | Thin interfaces over SSM, CodeBuild, CloudFormation, ECR, CloudWatch Logs and Secrets Manager, so `deploy` is testable with fakes. |
 | `stacktemplate` | Pure function from `Spec` to the per-app CloudFormation JSON. Deterministic, so an unchanged template means "restart only". |
 | `provision` | Per-app `DATABASE` + `ROLE` on the shared Postgres, URL returned for SSM. |
+| `egress` | Records each app's task addresses once a minute and builds the Egress tab: two Logs Insights queries (DNS query log, VPC flow log) joined on those addresses. |
 | `deploy` | The state machine. `Service` methods are the commands (create, trigger, env, database, delete); `Run` is the worker that polls CodeBuild and CloudFormation every 10 s and advances each deployment one step. Resumable from the database after a restart. |
 
 The deploy worker is covered by `internal/deploy/worker_test.go` with in-memory fakes: happy path, scan failure, rollback, push filtering, env-change redeploy, and full deletion.
@@ -99,7 +100,12 @@ connects with the app's own Postgres role and offers an audited SQL console;
 the Storage tab is an S3 browser using presigned URLs, so file bytes never
 pass through the control plane. Redis has no tab: it is a localhost sidecar,
 and "flush" is a restart. A Metrics tab (and last-hour tiles on Overview)
-reads ECS CPU/memory and ALB request/5xx counts from CloudWatch. Deployment
+reads ECS CPU/memory and ALB request/5xx counts from CloudWatch. An Egress
+tab (admins only; it is moderation evidence, not something app owners see)
+lists every hostname the app's tasks looked up and every endpoint
+outside the VPC they connected to (DNS query log + flow log, joined on the
+task addresses the control plane records once a minute); HTTPS paths are
+not visible, hostnames and endpoints are. Deployment
 events (started, live, failed, rolled back) post to one sandbox-wide Slack
 incoming webhook kept in SSM; apps can opt out. Talks only
 to `/api/v1` per `docs/API.md`. Hand-written CSS driven by one token file,
@@ -175,7 +181,7 @@ enumerated rather than wildcarded:
 - `ecr:CreateRepository`, `ecr:DeleteRepository`, `ecr:Describe*`, `ecr:List*` on `runway/*`.
 - `codebuild:StartBuild`, `codebuild:BatchGetBuilds`, `codebuild:StopBuild` on the build project.
 - `ssm:PutParameter`, `ssm:DeleteParameter`, `ssm:GetParametersByPath` on `/runway/sandbox/apps/*`; `ssm:GetParameter` on `/runway/sandbox/*`.
-- `logs:GetLogEvents`, `logs:FilterLogEvents` on `/ecs/runway/*`.
+- `logs:GetLogEvents`, `logs:FilterLogEvents` on `/ecs/runway/*`; `logs:StartQuery` on the flow and DNS query log groups only.
 - `iam:PassRole` restricted to roles created by `runway-app-*` stacks.
 - `ecs:DescribeServices`, `ecs:DescribeTasks`, `ecs:ListTasks`, `ecs:UpdateService` on the cluster.
 - Secrets Manager read of the RDS admin secret (for provisioning app databases).
@@ -187,7 +193,7 @@ enumerated rather than wildcarded:
 - Defaults 256 CPU / 512 MiB / 1 replica; ceilings 1024 / 2048 / 2.
 - Nothing in the account has a public IP except the ALB and NAT. RDS lives in isolated subnets.
 - Egress only via NAT. Ingress only via the ALB over HTTPS.
-- CloudWatch logs with fixed retention. ALB access logs to S3. VPC flow logs.
+- CloudWatch logs with fixed retention. ALB access logs to S3 (ingress evidence). VPC flow logs and DNS query logs for 90 days (egress evidence), surfaced per app on the Egress tab.
 - Every user action lands in `audit_log`. SQL console statement text is kept for 90 days and then redacted from the row (the SHA-256 of the statement stays).
 - App storage buckets are versioned; a deleted or overwritten object can be recovered for 30 days.
 - Rolling deploys keep the current task running until the new one is healthy (control plane, Dex, and every app).

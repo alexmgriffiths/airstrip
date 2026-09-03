@@ -8,6 +8,7 @@ import (
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awsroute53resolver"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
 )
@@ -20,6 +21,10 @@ type NetworkStackProps struct {
 type NetworkStack struct {
 	awscdk.Stack
 	Vpc awsec2.IVpc
+	// Egress evidence the control plane queries for the Egress tab.
+	FlowLogGroup string
+	DnsLogGroup  string
+	VpcCidr      string
 }
 
 func contains(slice []string, item string) bool {
@@ -64,17 +69,40 @@ func NewNetworkStack(scope constructs.Construct, id string, props *NetworkStackP
 		Service: awsec2.GatewayVpcEndpointAwsService_S3(),
 	})
 
-	// Flow logs for the whole VPC, kept a month. GuardDuty reads flow logs
-	// through its own channel; this copy is for us, so an incident can be
-	// reconstructed (which task talked to what, and when).
+	// Egress evidence. Two logs together answer "what did this app talk to":
+	//
+	//   - VPC flow logs (all traffic): every connection by source IP,
+	//     destination IP, port and bytes. Attributable to a task by its IP.
+	//   - Route 53 Resolver query logs: every DNS name a task looked up, and
+	//     what it resolved to, again by source IP.
+	//
+	// Together they give hostnames and endpoints; what they cannot give is
+	// the path inside an HTTPS request, which is encrypted end to end. The
+	// control plane joins both against the task IPs it records per app and
+	// shows the result on the app's Egress tab. GuardDuty reads the same
+	// data through its own channel; these copies are ours, kept 90 days.
 	flowLogs := awslogs.NewLogGroup(stack, jsii.String("FlowLogs"), &awslogs.LogGroupProps{
 		LogGroupName:  jsii.String("/vpc/" + props.Core.AppName + "-" + props.Core.Stage + "/flow-logs"),
-		Retention:     awslogs.RetentionDays_ONE_MONTH,
-		RemovalPolicy: awscdk.RemovalPolicy_DESTROY,
+		Retention:     awslogs.RetentionDays_THREE_MONTHS,
+		RemovalPolicy: awscdk.RemovalPolicy_RETAIN,
 	})
 	vpc.AddFlowLog(jsii.String("FlowLog"), &awsec2.FlowLogOptions{
 		Destination: awsec2.FlowLogDestination_ToCloudWatchLogs(flowLogs, nil),
 		TrafficType: awsec2.FlowLogTrafficType_ALL,
+	})
+
+	dnsLogs := awslogs.NewLogGroup(stack, jsii.String("DnsQueryLogs"), &awslogs.LogGroupProps{
+		LogGroupName:  jsii.String("/vpc/" + props.Core.AppName + "-" + props.Core.Stage + "/dns-queries"),
+		Retention:     awslogs.RetentionDays_THREE_MONTHS,
+		RemovalPolicy: awscdk.RemovalPolicy_RETAIN,
+	})
+	queryLogging := awsroute53resolver.NewCfnResolverQueryLoggingConfig(stack, jsii.String("DnsQueryLogging"), &awsroute53resolver.CfnResolverQueryLoggingConfigProps{
+		Name:           jsii.String(props.Core.AppName + "-" + props.Core.Stage),
+		DestinationArn: dnsLogs.LogGroupArn(),
+	})
+	awsroute53resolver.NewCfnResolverQueryLoggingConfigAssociation(stack, jsii.String("DnsQueryLoggingVpc"), &awsroute53resolver.CfnResolverQueryLoggingConfigAssociationProps{
+		ResolverQueryLogConfigId: queryLogging.AttrId(),
+		ResourceId:               vpc.VpcId(),
 	})
 
 	ssm := outputs.NewCoreSSM(props.Core)
@@ -113,7 +141,10 @@ func NewNetworkStack(scope constructs.Construct, id string, props *NetworkStackP
 	iconst.PutStringListParam(stack, "SsmAvailabilityZones", ssm.AvailabilityZones(), azs)
 
 	return &NetworkStack{
-		Stack: stack,
-		Vpc:   vpc,
+		Stack:        stack,
+		Vpc:          vpc,
+		FlowLogGroup: *flowLogs.LogGroupName(),
+		DnsLogGroup:  *dnsLogs.LogGroupName(),
+		VpcCidr:      *vpc.VpcCidrBlock(),
 	}
 }

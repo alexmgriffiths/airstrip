@@ -16,6 +16,7 @@ import (
 	"runway/api/internal/auth"
 	"runway/api/internal/config"
 	"runway/api/internal/deploy"
+	"runway/api/internal/egress"
 	"runway/api/internal/ghapp"
 	"runway/api/internal/store"
 )
@@ -26,6 +27,7 @@ type Server struct {
 	mux     *http.ServeMux
 	store   *store.Store
 	deploy  *deploy.Service
+	egress  *egress.Service
 	gh      *ghapp.Client
 	google  *auth.Google
 	webhook *ghapp.WebhookHandler
@@ -36,6 +38,7 @@ type Server struct {
 type Deps struct {
 	Store  *store.Store
 	Deploy *deploy.Service
+	Egress *egress.Service
 	GitHub *ghapp.Client
 	Google *auth.Google
 	Ready  func() error
@@ -51,6 +54,7 @@ func New(cfg config.Config, log *slog.Logger, d Deps) *Server {
 		mux:    http.NewServeMux(),
 		store:  d.Store,
 		deploy: d.Deploy,
+		egress: d.Egress,
 		gh:     d.GitHub,
 		google: d.Google,
 		ready:  d.Ready,
@@ -132,6 +136,8 @@ func (s *Server) routes() {
 	m.Handle("POST /api/v1/apps/{name}/storage/delete", user(s.withApp(s.handleStorageDelete)))
 	m.Handle("POST /api/v1/apps/{name}/cache/flush", user(s.withApp(s.handleCacheFlush)))
 	m.Handle("GET /api/v1/apps/{name}/metrics", user(s.withApp(s.handleMetrics)))
+	// Egress is moderation evidence: admins only, never the app's owner.
+	m.Handle("GET /api/v1/apps/{name}/egress", user(auth.RequireAdmin(s.withApp(s.handleEgress))))
 	m.Handle("PUT /api/v1/apps/{name}/notify", user(s.withApp(s.handleSetNotify)))
 
 	m.Handle("GET /api/v1/admin/users", admin(s.handleAdminUsers))
@@ -263,7 +269,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, deploy.ErrBusy):
 		writeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, deploy.ErrAWSUnavailable), errors.Is(err, deploy.ErrGitHubMissing):
+	case errors.Is(err, deploy.ErrAWSUnavailable), errors.Is(err, deploy.ErrGitHubMissing), errors.Is(err, egress.ErrUnavailable):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, ghapp.ErrNotInstalled):
 		writeError(w, http.StatusServiceUnavailable, err.Error())

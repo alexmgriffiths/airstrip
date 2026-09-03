@@ -3,6 +3,7 @@ import { Outlet, useNavigate, useOutletContext, useParams } from 'react-router-d
 import { api, ApiError } from '../api/client'
 import type { App } from '../api/types'
 import { AppHeader } from '../components/AppHeader'
+import { useSession } from '../components/Session'
 import { usePoll } from '../lib/usePoll'
 import { EmptyState, ErrorNote } from '../ui/Feedback/Feedback'
 import { SkeletonAppHeader, SkeletonTable } from '../ui/Skeleton/Skeleton'
@@ -25,6 +26,7 @@ export function useApp(): AppContext {
 
 export function AppDetail() {
   const { name = '' } = useParams()
+  const { me } = useSession()
   const toast = useToast()
   const navigate = useNavigate()
   const [app, setApp] = useState<App | null>(null)
@@ -90,6 +92,8 @@ export function AppDetail() {
           { to: `${base}/deployments`, label: 'Deployments' },
           { to: `${base}/logs`, label: 'Logs' },
           { to: `${base}/metrics`, label: 'Metrics' },
+          // Egress is moderation evidence for admins; owners never see it.
+          ...(me.role === 'admin' ? [{ to: `${base}/egress`, label: 'Egress' }] : []),
           // Database and Storage exist only while the add-on is attached.
           ...(app.hasDatabase ? [{ to: `${base}/database`, label: 'Database' }] : []),
           ...(app.hasStorage ? [{ to: `${base}/storage`, label: 'Storage' }] : []),

@@ -42,6 +42,11 @@ type ControlPlaneStackProps struct {
 	// DexSecurityGroupId is the broker task's SG; this stack adds the one
 	// gRPC ingress rule (from the control plane task) to it.
 	DexSecurityGroupId string
+	// Egress evidence (network stack): the control plane runs Logs Insights
+	// queries over these for the per-app Egress tab.
+	FlowLogGroup string
+	DnsLogGroup  string
+	VpcCidr      string
 }
 
 const dexGRPCPortForControlPlane = 5557
@@ -171,6 +176,9 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 		"DEX_CLIENT_ID":         jsii.String(props.DexClientID),
 		"DEX_CLIENT_SECRET_ARN": jsii.String(props.DexClientSecretArn),
 		"DEX_GRPC_ENDPOINT":     jsii.String(props.DexGRPCEndpoint),
+		"FLOW_LOG_GROUP":        jsii.String(props.FlowLogGroup),
+		"DNS_LOG_GROUP":         jsii.String(props.DnsLogGroup),
+		"VPC_CIDR":              jsii.String(props.VpcCidr),
 	}
 
 	container := taskDef.AddContainer(jsii.String("api"), &awsecs.ContainerDefinitionOptions{
@@ -467,6 +475,19 @@ func attachControlPlanePolicies(stack awscdk.Stack, role awsiam.Role, appStackRo
 		// Metrics tab: CloudWatch reads are not resource-scoped.
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions:   jsii.Strings("cloudwatch:GetMetricData"),
+			Resources: jsii.Strings("*"),
+		}),
+		// Egress tab: Logs Insights over the flow and DNS query logs only.
+		// StartQuery is scoped to the group; fetching results is not.
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions: jsii.Strings("logs:StartQuery"),
+			Resources: jsii.Strings(
+				*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("logs"), Resource: jsii.String("log-group"), ResourceName: jsii.String(props.FlowLogGroup + ":*"), ArnFormat: awscdk.ArnFormat_COLON_RESOURCE_NAME}),
+				*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("logs"), Resource: jsii.String("log-group"), ResourceName: jsii.String(props.DnsLogGroup + ":*"), ArnFormat: awscdk.ArnFormat_COLON_RESOURCE_NAME}),
+			),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("logs:GetQueryResults", "logs:StopQuery"),
 			Resources: jsii.Strings("*"),
 		}),
 		// ECS status for the UI and rollout tracking.
