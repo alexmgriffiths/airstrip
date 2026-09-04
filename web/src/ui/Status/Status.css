@@ -21,6 +21,21 @@
 .sdot--pulse {
   animation: sdot-blink 1.3s ease-in-out infinite;
 }
+/* The pause mark: two bars, the dot's footprint, in the current text color. */
+.sglyph--pause {
+  display: inline-block;
+  width: 7px;
+  height: 8px;
+  flex: none;
+  background: linear-gradient(to right, currentColor 0 2.5px, transparent 2.5px 4.5px, currentColor 4.5px 7px);
+  border-radius: 1px;
+}
+.status--lg .sglyph--pause {
+  width: 9px;
+  height: 10px;
+  background: linear-gradient(to right, currentColor 0 3px, transparent 3px 6px, currentColor 6px 9px);
+}
+
 @keyframes sdot-blink {
   50% {
     opacity: 0.3;

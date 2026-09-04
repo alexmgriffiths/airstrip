@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import type { App, CronJobInput, CronRun } from '../api/types'
 import { relativeTime } from '../lib/time'
 import { CopyButton } from '../ui/Actions/CopyButton'
@@ -7,14 +8,15 @@ import { BranchLink, CommitLink, RepoLink } from '../ui/GitHubLink/GitHubLink'
 import { DeployStepper } from '../ui/DeployStepper/DeployStepper'
 import { Notice } from '../ui/Feedback/Feedback'
 import { FrameworkGlyph } from '../ui/Identity/Identity'
-import { isInProgress, Status } from '../ui/Status/Status'
+import { appStatus, isInProgress, Status } from '../ui/Status/Status'
 import { runLabel, runTone } from './RunsTable'
 import { ScheduleEditor } from './ScheduleEditor'
 import './AppHeader.css'
 
 /**
  * The white band at the top of an app page: name, address, status, and the
- * labeled stepper while a deployment is in flight or has just failed. A
+ * labeled stepper while a deployment is in flight or has just failed. A web
+ * app set to 0 instances reads "Paused" with a pointer to Settings → Size. A
  * job app has no address: the schedule sits where the address would, and is
  * editable in place, next to the last run and a Run now button.
  */
@@ -40,6 +42,7 @@ export function AppHeader({
   const host = app.url.replace(/^https?:\/\//, '')
   const showStepper = d && (isInProgress(d) || d.status === 'failed')
   const isJob = app.kind === 'job'
+  const status = appStatus(app)
   return (
     <div className="apphead">
       <div className="apphead__inner">
@@ -100,10 +103,15 @@ export function AppHeader({
         </div>
 
         <div className="apphead__status">
-          <Status status={d?.status} />
+          <Status status={status} />
           {d && (
             <span className="small dim">
               #{d.number} · <CommitLink repo={app.repoFullName} sha={d.commitSha} /> · {relativeTime(d.finishedAt ?? d.startedAt)}
+              {status === 'paused' && (
+                <>
+                  {' '}· 0 instances · <Link to={`/apps/${app.name}/settings#size`}>Resume in Settings</Link>
+                </>
+              )}
             </span>
           )}
           {isJob && lastRun !== undefined && (

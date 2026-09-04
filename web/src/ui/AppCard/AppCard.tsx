@@ -4,7 +4,7 @@ import { relativeTime } from '../../lib/time'
 import { Chip } from '../Chip/Chip'
 import { CommitLink } from '../GitHubLink/GitHubLink'
 import { FrameworkGlyph } from '../Identity/Identity'
-import { Status } from '../Status/Status'
+import { appStatus, Status, statusLabel } from '../Status/Status'
 import './AppCard.css'
 
 /**
@@ -16,12 +16,13 @@ export function AppCard({ app, showOwner }: { app: App; showOwner?: boolean }) {
   const d = app.latestDeployment
   const host = app.url.replace(/^https?:\/\//, '')
   const navigate = useNavigate()
+  const status = appStatus(app)
   return (
     <div className="appcard" onClick={() => navigate(`/apps/${app.name}`)}>
       <div className="appcard__top">
         <FrameworkGlyph framework={app.framework} label={app.name} iconUrl={app.hasIcon ? `/api/v1/apps/${app.name}/icon?v=${encodeURIComponent(app.updatedAt)}` : undefined} />
         <div className="appcard__id">
-          <Link to={`/apps/${app.name}`} className="appcard__name appcard__stretch" aria-label={`${app.name}, ${d ? d.status : 'not deployed'}`} onClick={(e) => e.stopPropagation()}>
+          <Link to={`/apps/${app.name}`} className="appcard__name appcard__stretch" aria-label={`${app.name}, ${status ? statusLabel[status].toLowerCase() : 'not deployed'}`} onClick={(e) => e.stopPropagation()}>
             {app.name}
           </Link>
           {app.kind === 'job' ? (
@@ -59,7 +60,7 @@ export function AppCard({ app, showOwner }: { app: App; showOwner?: boolean }) {
         )}
       </div>
       <div className="appcard__bottom">
-        <Status status={d?.status} size="sm" />
+        <Status status={status} size="sm" />
         <span className="appcard__when">
           {showOwner && <span>{app.ownerEmail} · </span>}
           {relativeTime(d?.finishedAt ?? d?.startedAt ?? app.updatedAt)}

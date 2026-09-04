@@ -283,6 +283,9 @@ export const hello: App = {
   }),
 }
 
+/** A web app someone stopped from Settings → Size: last deploy live, 0 instances. */
+export const echoPaused: App = { ...echo, replicas: 0 }
+
 /** A job app: no address, its command runs every night. */
 export const salesSync: App = {
   ...echo,

@@ -21,6 +21,7 @@ export const RolloutFailed: Story = { args: { app: fx.echoFailed } }
 export const ScanFailed: Story = { args: { app: { ...fx.echo, latestDeployment: fx.scanFailedDeployment } } }
 export const JobApp: Story = { args: { app: fx.salesSync, lastRun: fx.salesSyncRuns[1], onRunNow: () => {}, onSaveSchedule: async () => {} } }
 export const JobAppPaused: Story = { args: { app: { ...fx.salesSync, job: { ...fx.salesSync.job!, enabled: false } }, lastRun: null, onRunNow: () => {}, onSaveSchedule: async () => {} } }
+export const Paused: Story = { args: { app: fx.echoPaused } }
 export const NotDeployed: Story = { args: { app: { ...fx.echo, latestDeployment: null } } }
 export const Deleting: Story = { args: { app: { ...fx.echo, status: 'deleting' } } }
 

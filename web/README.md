@@ -63,7 +63,7 @@ src/
 |---|---|
 | `/` | Apps board: one card per app. Polls while any deployment is in flight. |
 | `/new` | Three-step wizard: pick a repository, configure (detection fills the form), confirm the read-back, create. |
-| `/apps/:name` | App header (name, address, status, labeled stepper while deploying) with tabs. |
+| `/apps/:name` | App header (name, address, status, labeled stepper while deploying) with tabs. A web app set to 0 instances reads "Paused" (two-bar mark, gray) here and on its board card, with a link to Settings → Size. |
 | `/apps/:name` | Overview: latest deployment, address and source, what is attached, recent activity. |
 | `/apps/:name/deployments` | Deployment timeline with build logs and rollback. A build the security scan blocked shows each finding in plain words with the fix; admins can allow a vulnerability id from there and rebuild. |
 | `/apps/:name/logs` | Runtime logs with follow mode. |
