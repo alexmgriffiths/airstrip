@@ -17,4 +17,8 @@ type Story = StoryObj<typeof meta>
 export const WithJobs: Story = {}
 export const NoJobs: Story = { args: { jobs: [], runs: [] } }
 export const NeverRun: Story = { args: { runs: [] } }
+/** All three jobs Standard allows: the form is closed, and points at Reliable. */
+export const AtJobLimit: Story = {
+  args: { jobs: [...fx.jobs, { ...fx.jobs[0], name: 'archive', command: 'npm run archive' }] },
+}
 export const NotDeployedYet: Story = { args: { app: { ...fx.echo, latestDeployment: null }, runs: [] } }

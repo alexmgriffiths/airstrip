@@ -1,10 +1,11 @@
 SHELL := /bin/bash
 
 APP_DIR := cmd/infra/main.go
+PLATFORM ?= airstrip
 STAGE ?= sandbox
 AWS_REGION ?= us-east-1
 
-AWS_PROFILE ?= fufildSandbox
+AWS_PROFILE ?= default
 
 .PHONY: help
 help:
@@ -24,6 +25,7 @@ help:
 	@echo "  make destroy              CDK destroy --all"
 	@echo ""
 	@echo "Env vars:"
+	@echo "  PLATFORM=airstrip (default: airstrip; PLATFORM_NAME for the stacks)"
 	@echo "  STAGE=sandbox (default: sandbox)"
 	@echo "  AWS_REGION=us-east-1 (default: us-east-1)"
 	@echo "  AWS_PROFILE=your-profile (optional)"
@@ -45,42 +47,42 @@ test:
 # Ensures CDK sees the right app entrypoint even if cdk.json is wrong.
 .PHONY: synth
 synth:
-	@STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk synth -a "go run ./$(APP_DIR)"
+	@PLATFORM_NAME=$(PLATFORM) STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk synth -a "go run ./$(APP_DIR)"
 
 .PHONY: diff
 diff:
-	@STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk diff --all -a "go run ./$(APP_DIR)"
+	@PLATFORM_NAME=$(PLATFORM) STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk diff --all -a "go run ./$(APP_DIR)"
 
 .PHONY: bootstrap
 bootstrap:
-	@STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk bootstrap -a "go run ./$(APP_DIR)"
+	@PLATFORM_NAME=$(PLATFORM) STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk bootstrap -a "go run ./$(APP_DIR)"
 
 .PHONY: deploy
 deploy:
-	@STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy --all -a "go run ./$(APP_DIR)"
+	@PLATFORM_NAME=$(PLATFORM) STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy --all -a "go run ./$(APP_DIR)"
 
 # Stack-specific deploys. These names match CoreConfig.StackName("<suffix>"):
-# runway-<stage>-network, runway-<stage>-platform, runway-<stage>-edge, ...
+# $(PLATFORM)-<stage>-network, $(PLATFORM)-<stage>-platform, $(PLATFORM)-<stage>-edge, ...
 .PHONY: deploy-network
 deploy-network:
-	@STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy "runway-$(STAGE)-network" -a "go run ./$(APP_DIR)"
+	@PLATFORM_NAME=$(PLATFORM) STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy "$(PLATFORM)-$(STAGE)-network" -a "go run ./$(APP_DIR)"
 
 .PHONY: deploy-platform
 deploy-platform:
-	@STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy "runway-$(STAGE)-platform" -a "go run ./$(APP_DIR)"
+	@PLATFORM_NAME=$(PLATFORM) STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy "$(PLATFORM)-$(STAGE)-platform" -a "go run ./$(APP_DIR)"
 
 .PHONY: deploy-edge
 deploy-edge:
-	@STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy "runway-$(STAGE)-edge" -a "go run ./$(APP_DIR)"
+	@PLATFORM_NAME=$(PLATFORM) STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy "$(PLATFORM)-$(STAGE)-edge" -a "go run ./$(APP_DIR)"
 
 .PHONY: deploy-data
 deploy-data:
-	@STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy "runway-$(STAGE)-data" -a "go run ./$(APP_DIR)"
+	@PLATFORM_NAME=$(PLATFORM) STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy "$(PLATFORM)-$(STAGE)-data" -a "go run ./$(APP_DIR)"
 
 .PHONY: deploy-bastion
 deploy-bastion:
-	@STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy "runway-$(STAGE)-bastion" -a "go run ./$(APP_DIR)"
+	@PLATFORM_NAME=$(PLATFORM) STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk deploy "$(PLATFORM)-$(STAGE)-bastion" -a "go run ./$(APP_DIR)"
 
 .PHONY: destroy
 destroy:
-	@STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk destroy --all -a "go run ./$(APP_DIR)"
+	@PLATFORM_NAME=$(PLATFORM) STAGE=$(STAGE) AWS_REGION=$(AWS_REGION) cdk destroy --all -a "go run ./$(APP_DIR)"

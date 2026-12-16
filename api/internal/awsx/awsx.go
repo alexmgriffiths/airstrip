@@ -14,39 +14,72 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/acm"
 	"github.com/aws/aws-sdk-go-v2/service/cloudformation"
 	cfntypes "github.com/aws/aws-sdk-go-v2/service/cloudformation/types"
+	"github.com/aws/aws-sdk-go-v2/service/cloudfront"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	cwtypes "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
 	"github.com/aws/aws-sdk-go-v2/service/codebuild"
 	cbtypes "github.com/aws/aws-sdk-go-v2/service/codebuild/types"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	elbv2 "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
+	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/ssm"
 	ssmtypes "github.com/aws/aws-sdk-go-v2/service/ssm/types"
+	"go.opentelemetry.io/contrib/instrumentation/github.com/aws/aws-sdk-go-v2/otelaws"
 )
 
 // Clients is the full set the control plane uses. Each field is an interface
 // so tests can swap in fakes.
 type Clients struct {
-	SSM     SSM
-	Build   Build
-	Stacks  Stacks
-	Images  Images
-	Logs    Logs
-	Secrets Secrets
-	Auth    Auth
-	Buckets Buckets
-	Objects Objects
-	Metrics Metrics
-	Egress  Egress
-	Tasks   Tasks
-	Targets Targets
+	Quotas     Quotas
+	UsageQueue UsageQueue
+	Workloads  Workloads
+	SSM        SSM
+	Build      Build
+	Stacks     Stacks
+	Images     Images
+	Logs       Logs
+	Secrets    Secrets
+	Auth       Auth
+	Buckets    Buckets
+	Objects    Objects
+	Metrics    Metrics
+	Egress     Egress
+	Tasks      Tasks
+	Targets    Targets
+	// Custom domains: ACM certificates and the shared listener's extra certificates.
+	Certs     Certificates
+	Listeners Listeners
+	// The edge (docs/adr/0001): distribution tenants per hostname, the
+	// key-value store the edge function reads, the sites bucket, an app's
+	// functions, and direct ECS service updates. KeyValues is nil until
+	// the control plane knows the store's ARN (WithKeyValues).
+	Tenants   Tenants
+	KeyValues KeyValues
+	Sites     Sites
+	Functions Functions
+	Services  Services
+
+	cfg aws.Config
+}
+
+// WithKeyValues wires the key-value store client for one store.
+func (c *Clients) WithKeyValues(arn string) {
+	if arn != "" {
+		c.KeyValues = NewKeyValues(c.cfg, arn)
+	}
 }
 
 // Load creates real clients from the default credential chain.
@@ -55,19 +88,31 @@ func Load(ctx context.Context, region string) (*Clients, error) {
 	if err != nil {
 		return nil, fmt.Errorf("aws config: %w", err)
 	}
+	// One span per AWS call (service, operation, request id), on every client.
+	otelaws.AppendMiddlewares(&cfg.APIOptions)
 	return &Clients{
-		SSM:     &ssmClient{c: ssm.NewFromConfig(cfg)},
-		Build:   &buildClient{c: codebuild.NewFromConfig(cfg)},
-		Stacks:  &stackClient{c: cloudformation.NewFromConfig(cfg)},
-		Images:  &imageClient{c: ecr.NewFromConfig(cfg)},
-		Logs:    &logClient{c: cloudwatchlogs.NewFromConfig(cfg)},
-		Secrets: &secretClient{c: secretsmanager.NewFromConfig(cfg)},
-		Buckets: &bucketClient{c: s3.NewFromConfig(cfg)},
-		Objects: newObjectClient(s3.NewFromConfig(cfg)),
-		Metrics: &metricClient{cw: cloudwatch.NewFromConfig(cfg), ecs: ecs.NewFromConfig(cfg)},
-		Egress:  &egressClient{ecs: ecs.NewFromConfig(cfg), logs: cloudwatchlogs.NewFromConfig(cfg)},
-		Tasks:   &taskClient{c: ecs.NewFromConfig(cfg)},
-		Targets: &targetClient{c: elbv2.NewFromConfig(cfg)},
+		Quotas:     &quotaClient{cfn: cloudformation.NewFromConfig(cfg), lambda: lambda.NewFromConfig(cfg), ssm: ssm.NewFromConfig(cfg), s3: s3.NewFromConfig(cfg), ecs: ecs.NewFromConfig(cfg), elb: elbv2.NewFromConfig(cfg), quotas: servicequotas.NewFromConfig(cfg)},
+		UsageQueue: &usageQueueClient{c: sqs.NewFromConfig(cfg)},
+		Workloads:  &workloadClient{ecs: ecs.NewFromConfig(cfg), lambda: lambda.NewFromConfig(cfg), scheduler: scheduler.NewFromConfig(cfg)},
+		SSM:        &ssmClient{c: ssm.NewFromConfig(cfg)},
+		Build:      &buildClient{c: codebuild.NewFromConfig(cfg), iam: iam.NewFromConfig(cfg)},
+		Stacks:     &stackClient{c: cloudformation.NewFromConfig(cfg)},
+		Images:     &imageClient{c: ecr.NewFromConfig(cfg)},
+		Logs:       &logClient{c: cloudwatchlogs.NewFromConfig(cfg)},
+		Secrets:    &secretClient{c: secretsmanager.NewFromConfig(cfg)},
+		Buckets:    &bucketClient{c: s3.NewFromConfig(cfg)},
+		Objects:    newObjectClient(s3.NewFromConfig(cfg)),
+		Metrics:    &metricClient{cw: cloudwatch.NewFromConfig(cfg), ecs: ecs.NewFromConfig(cfg)},
+		Egress:     &egressClient{ecs: ecs.NewFromConfig(cfg), logs: cloudwatchlogs.NewFromConfig(cfg), ec2: ec2.NewFromConfig(cfg)},
+		Tasks:      &taskClient{c: ecs.NewFromConfig(cfg)},
+		Targets:    &targetClient{c: elbv2.NewFromConfig(cfg)},
+		Certs:      &certClient{c: acm.NewFromConfig(cfg)},
+		Listeners:  &listenerClient{c: elbv2.NewFromConfig(cfg)},
+		Tenants:    &tenantClient{c: cloudfront.NewFromConfig(cfg)},
+		Sites:      &siteClient{c: s3.NewFromConfig(cfg)},
+		Functions:  &functionClient{c: lambda.NewFromConfig(cfg)},
+		Services:   &serviceClient{c: ecs.NewFromConfig(cfg)},
+		cfg:        cfg,
 	}, nil
 }
 
@@ -184,6 +229,16 @@ type BuildResult struct {
 	FailedPhase string // e.g. "BUILD", "POST_BUILD"
 	LogGroup    string
 	LogStream   string
+	// Phases are CodeBuild's own phases with how long each took, in order
+	// (QUEUED, PROVISIONING, INSTALL, PRE_BUILD, BUILD, POST_BUILD, ...):
+	// where a deployment's time went, recorded on the deployment.
+	Phases []BuildPhase
+}
+
+// BuildPhase is one CodeBuild phase and its duration.
+type BuildPhase struct {
+	Name    string
+	Seconds int
 }
 
 type Build interface {
@@ -194,11 +249,22 @@ type Build interface {
 	Stop(ctx context.Context, buildID string) error
 }
 
-type buildClient struct{ c *codebuild.Client }
+type buildClient struct {
+	c   *codebuild.Client
+	iam *iam.Client
+}
 
 func (b *buildClient) Start(ctx context.Context, project string, env map[string]string, tokenParam string) (string, error) {
+	role, err := b.buildRole(ctx, project, env, tokenParam)
+	if err != nil {
+		return "", err
+	}
 	var overrides []cbtypes.EnvironmentVariable
 	for k, v := range env {
+		if strings.HasPrefix(k, "BUILD_VAR_") {
+			overrides = append(overrides, cbtypes.EnvironmentVariable{Name: aws.String("APP_BUILD_VAR_" + strings.TrimPrefix(k, "BUILD_VAR_")), Value: aws.String(v), Type: cbtypes.EnvironmentVariableTypeParameterStore})
+			continue
+		}
 		overrides = append(overrides, cbtypes.EnvironmentVariable{
 			Name: aws.String(k), Value: aws.String(v), Type: cbtypes.EnvironmentVariableTypePlaintext,
 		})
@@ -206,11 +272,32 @@ func (b *buildClient) Start(ctx context.Context, project string, env map[string]
 	overrides = append(overrides, cbtypes.EnvironmentVariable{
 		Name: aws.String("GITHUB_TOKEN"), Value: aws.String(tokenParam), Type: cbtypes.EnvironmentVariableTypeParameterStore,
 	})
-	out, err := b.c.StartBuild(ctx, &codebuild.StartBuildInput{
-		ProjectName:                  aws.String(project),
-		EnvironmentVariablesOverride: overrides,
-	})
+
+	// Deterministic stream prefix prevents one build from spoofing another's
+	// scan output. Retry IAM propagation without changing StartBuild's token.
+	sort.Slice(overrides, func(i, j int) bool { return aws.ToString(overrides[i].Name) < aws.ToString(overrides[j].Name) })
+	in := &codebuild.StartBuildInput{
+		ProjectName: aws.String(project), ServiceRoleOverride: aws.String(role),
+		IdempotencyToken: aws.String(env["BUILD_IDENTITY"]), EnvironmentVariablesOverride: overrides,
+		LogsConfigOverride: &cbtypes.LogsConfig{CloudWatchLogs: &cbtypes.CloudWatchLogsConfig{Status: cbtypes.LogsConfigStatusTypeEnabled, GroupName: aws.String("/codebuild/" + strings.TrimSuffix(project, "-build")), StreamName: aws.String(env["BUILD_IDENTITY"])}},
+	}
+	var out *codebuild.StartBuildOutput
+	for attempt := 0; attempt < 15; attempt++ {
+		out, err = b.c.StartBuild(ctx, in)
+		if err == nil {
+			break
+		}
+		if !strings.Contains(err.Error(), "assume") && !strings.Contains(err.Error(), "authorized") {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
 	if err != nil {
+		b.deleteBuildRole(ctx, role)
 		return "", err
 	}
 	return aws.ToString(out.Build.Id), nil
@@ -230,6 +317,11 @@ func (b *buildClient) Get(ctx context.Context, buildID string) (BuildResult, err
 		res.LogGroup = aws.ToString(bld.Logs.GroupName)
 		res.LogStream = aws.ToString(bld.Logs.StreamName)
 	}
+	for _, ph := range bld.Phases {
+		if ph.DurationInSeconds != nil {
+			res.Phases = append(res.Phases, BuildPhase{Name: string(ph.PhaseType), Seconds: int(*ph.DurationInSeconds)})
+		}
+	}
 	switch bld.BuildStatus {
 	case cbtypes.StatusTypeSucceeded:
 		res.Status = BuildSucceeded
@@ -241,11 +333,17 @@ func (b *buildClient) Get(ctx context.Context, buildID string) (BuildResult, err
 			}
 		}
 	}
+	if res.Status != BuildInProgress {
+		b.deleteBuildRole(ctx, aws.ToString(bld.ServiceRole))
+	}
 	return res, nil
 }
 
 func (b *buildClient) Stop(ctx context.Context, buildID string) error {
-	_, err := b.c.StopBuild(ctx, &codebuild.StopBuildInput{Id: aws.String(buildID)})
+	out, err := b.c.StopBuild(ctx, &codebuild.StopBuildInput{Id: aws.String(buildID)})
+	if err == nil && out.Build != nil {
+		b.deleteBuildRole(ctx, aws.ToString(out.Build.ServiceRole))
+	}
 	return err
 }
 
@@ -281,9 +379,28 @@ type Stacks interface {
 	ResourceID(ctx context.Context, name, logicalID string) (string, error)
 	// CancelUpdate asks CloudFormation to roll an in-progress update back.
 	CancelUpdate(ctx context.Context, name string) error
+	// Outputs are the stack's outputs by name; empty while it does not exist.
+	Outputs(ctx context.Context, name string) (map[string]string, error)
 }
 
 type stackClient struct{ c *cloudformation.Client }
+
+func (s *stackClient) Outputs(ctx context.Context, name string) (map[string]string, error) {
+	out, err := s.c.DescribeStacks(ctx, &cloudformation.DescribeStacksInput{StackName: aws.String(name)})
+	if err != nil {
+		if strings.Contains(err.Error(), "does not exist") {
+			return map[string]string{}, nil
+		}
+		return nil, err
+	}
+	res := map[string]string{}
+	for _, st := range out.Stacks {
+		for _, o := range st.Outputs {
+			res[aws.ToString(o.OutputKey)] = aws.ToString(o.OutputValue)
+		}
+	}
+	return res, nil
+}
 
 func (s *stackClient) CancelUpdate(ctx context.Context, name string) error {
 	_, err := s.c.CancelUpdateStack(ctx, &cloudformation.CancelUpdateStackInput{StackName: aws.String(name)})

@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import type { App, CronJobInput, CronRun } from '../api/types'
-import { relativeTime } from '../lib/time'
+import { clockShort, relativeTime } from '../lib/time'
 import { CopyButton } from '../ui/Actions/CopyButton'
 import { Button } from '../ui/Button/Button'
 import { Chip } from '../ui/Chip/Chip'
@@ -16,8 +16,9 @@ import './AppHeader.css'
 /**
  * The white band at the top of an app page: name, address, status, and the
  * labeled stepper while a deployment is in flight or has just failed. A web
- * app set to 0 instances reads "Paused" with a pointer to Settings → Size. A
- * job app has no address: the schedule sits where the address would, and is
+ * app set to 0 instances reads "Paused" with a pointer to Settings → Size;
+ * one whose database is cooling down or suspended says so, pointing at the
+ * Database tab. A job app has no address: the schedule sits where the address would, and is
  * editable in place, next to the last run and a Run now button.
  */
 export function AppHeader({
@@ -52,11 +53,15 @@ export function AppHeader({
             <div className="apphead__text">
               <h1 className="apphead__name">
                 {app.name}
-                {isJob && (
-                  <span className="apphead__kind">
+                <span className="apphead__kind">
+                  {isJob ? (
                     <Chip tone="accent">Scheduled job</Chip>
-                  </span>
-                )}
+                  ) : (
+                    <Chip tone="accent" title={app.runtimeReason || undefined}>
+                      {app.runtimeLabel}
+                    </Chip>
+                  )}
+                </span>
               </h1>
               <div className="apphead__source">
                 <RepoLink repo={app.repoFullName} />
@@ -112,6 +117,16 @@ export function AppHeader({
                   {' '}· 0 instances · <Link to={`/apps/${app.name}/settings#size`}>Resume in Settings</Link>
                 </>
               )}
+              {status === 'throttled' && (
+                <>
+                  {' '}· <Link to={`/apps/${app.name}/database`}>database cooling down{app.database?.until ? ` until ${clockShort(app.database.until)}` : ''}</Link>
+                </>
+              )}
+              {status === 'suspended' && (
+                <>
+                  {' '}· <Link to={`/apps/${app.name}/database`}>database suspended</Link>
+                </>
+              )}
             </span>
           )}
           {isJob && lastRun !== undefined && (
@@ -130,7 +145,7 @@ export function AppHeader({
           )}
           {showStepper && (
             <div className="apphead__stepper">
-              <DeployStepper deployment={d} />
+              <DeployStepper deployment={d} runtime={app.runtime} />
             </div>
           )}
         </div>

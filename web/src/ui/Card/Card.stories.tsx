@@ -53,7 +53,7 @@ export const RedeployFooter: Story = {
     <Card style={{ maxWidth: 520 }}>
       <CardBody>
         <h3>Require sign-in</h3>
-        <p className="muted small">Visitors sign in with a fufild.com Google account before the app answers.</p>
+        <p className="muted small">Visitors sign in before the app answers.</p>
       </CardBody>
       <CardFooter tone="info" note="Saving redeploys echo right away. It stays reachable during the rollout.">
         <Button variant="ghost" size="sm">

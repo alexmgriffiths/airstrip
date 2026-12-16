@@ -6,9 +6,9 @@ import (
 	"strconv"
 	"time"
 
-	"runway/api/internal/auth"
-	"runway/api/internal/deploy"
-	"runway/api/internal/domain"
+	"airstrip/api/internal/auth"
+	"airstrip/api/internal/deploy"
+	"airstrip/api/internal/domain"
 )
 
 // Scheduled jobs: docs/API.md "Jobs".

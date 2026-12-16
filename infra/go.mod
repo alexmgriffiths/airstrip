@@ -1,4 +1,4 @@
-module runway/infra
+module airstrip/infra
 
 go 1.25.0
 

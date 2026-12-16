@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	dexapi "github.com/dexidp/dex/api/v2"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -31,7 +32,7 @@ type dexClient struct {
 // NewDexAuth dials Dex's gRPC API. The endpoint is host:port, plaintext,
 // reachable only over the private network.
 func NewDexAuth(endpoint string) (Auth, error) {
-	conn, err := grpc.NewClient(endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(endpoint, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
 	if err != nil {
 		return nil, fmt.Errorf("dial dex grpc %q: %w", endpoint, err)
 	}

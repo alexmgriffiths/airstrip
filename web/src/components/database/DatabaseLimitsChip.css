@@ -1,0 +1,103 @@
+/* A chip that is a button: same footprint as .chip, plus a dot and a caret. */
+.dbchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 120ms,
+    background 120ms;
+}
+.dbchip:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+.dbchip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.dbchip__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex: none;
+}
+.dbchip__caret {
+  font-size: 9px;
+  color: var(--ink-3);
+  margin-left: 1px;
+}
+.dbchip--warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: transparent;
+}
+.dbchip--warn .dbchip__dot {
+  background: var(--warn);
+}
+.dbchip--warn .dbchip__caret {
+  color: inherit;
+}
+.dbchip--bad {
+  color: var(--bad);
+  background: var(--bad-soft);
+  border-color: transparent;
+}
+.dbchip--bad .dbchip__dot {
+  background: var(--bad);
+}
+.dbchip--bad .dbchip__caret {
+  color: inherit;
+}
+.dbchip--warn:hover,
+.dbchip--bad:hover {
+  border-color: currentColor;
+}
+
+.dbchip__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dbchip__title {
+  font-size: var(--fs-md);
+  font-weight: 600;
+  margin: 0 0 2px;
+}
+.dbchip__panel .kv__row {
+  padding: 6px 0;
+}
+.dbchip__panel .kv__val {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+.dbchip__size {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.dbchip__foot {
+  margin: 4px 0 0;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+
+.dbchip__resume {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}

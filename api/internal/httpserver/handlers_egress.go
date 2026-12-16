@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"runway/api/internal/domain"
-	"runway/api/internal/egress"
+	"airstrip/api/internal/domain"
+	"airstrip/api/internal/egress"
 )
 
 // handleEgress answers the Egress tab: what the app's tasks looked up and

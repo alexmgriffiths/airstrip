@@ -21,6 +21,11 @@
 .topbar__home:hover {
   text-decoration: none;
 }
+/* The workspace you are in: a switcher. */
+.topbar__workspace {
+  display: inline-flex;
+  min-width: 0;
+}
 .topbar__sep {
   color: var(--line-strong);
   font-size: 18px;
@@ -69,6 +74,55 @@ a.topbar__crumb:hover {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.topbar__user:hover,
+.topbar__user[aria-expanded='true'] {
+  background: var(--surface-3);
+}
+.topbar__chev {
+  color: var(--ink-3);
+  line-height: 0;
+  position: relative;
+  top: -3px;
+}
+.topbar__menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: -4px;
+  min-width: 0;
+}
+.topbar__menu-who {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 10px 10px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+  min-width: 0;
+}
+.topbar__menu-item {
+  display: block;
+  padding: 7px 10px;
+  border-radius: var(--radius-s);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  text-align: left;
+  justify-content: flex-start;
+}
+a.topbar__menu-item:hover {
+  background: var(--surface-3);
+  text-decoration: none;
+}
+.topbar__right .popover__panel {
+  min-width: 220px;
 }
 .topbar__email {
   font-size: var(--fs-sm);
@@ -82,6 +136,7 @@ a.topbar__crumb:hover {
 
 @media (max-width: 640px) {
   .topbar__email,
+  .topbar__workspace,
   .topbar__crumb:not(.is-current):not(:last-of-type) {
     display: none;
   }

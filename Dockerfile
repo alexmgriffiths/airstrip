@@ -1,4 +1,4 @@
-# Runway control plane: Go API + built web UI in one image.
+# Control plane image: Go API + built web UI in one image.
 # syntax=docker/dockerfile:1.7
 
 # --- UI ------------------------------------------------------------------

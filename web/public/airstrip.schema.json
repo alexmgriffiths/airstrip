@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "$id": "/airstrip.schema.json",
+  "title": "airstrip.json",
+  "description": "Settings Airstrip fills in when an app is created from this repository. Everything is optional; the person creating the app can still change any of it.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "web",
+        "job"
+      ],
+      "description": "web: always on, gets an address. job: the start command runs on a schedule and exits; no address."
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "builder": {
+          "type": "string",
+          "enum": [
+            "buildpacks",
+            "dockerfile",
+            "static"
+          ],
+          "description": "How the repository becomes an image. Default: detected."
+        },
+        "buildCommand": {
+          "type": "string",
+          "description": "Runs once during the build (buildpacks and static)."
+        },
+        "outputDir": {
+          "type": "string",
+          "description": "Where a static site's built files end up, e.g. dist."
+        }
+      }
+    },
+    "deploy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "startCommand": {
+          "type": "string",
+          "description": "What runs in the container. For a job app, the command the schedule runs."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 65535,
+          "description": "Dockerfile apps only; buildpacks always use 8080."
+        },
+        "healthPath": {
+          "type": "string",
+          "pattern": "^/",
+          "default": "/",
+          "description": "Must answer 200 once the app is up."
+        },
+        "cpu": {
+          "type": "integer",
+          "enum": [
+            256,
+            512,
+            1024
+          ],
+          "default": 256
+        },
+        "memoryMb": {
+          "type": "integer",
+          "enum": [
+            512,
+            1024,
+            2048
+          ],
+          "default": 512
+        },
+        "replicas": {
+          "type": "integer",
+          "enum": [
+            0,
+            1,
+            2
+          ],
+          "default": 1,
+          "description": "0 pauses the app. Ignored for job apps."
+        },
+        "requireSignIn": {
+          "type": "boolean",
+          "description": "Visitors must sign in first. Ignored for job apps."
+        },
+        "runtime": {
+          "type": "string",
+          "enum": [
+            "static",
+            "serverless",
+            "container"
+          ],
+          "description": "How the app runs: static files on the CDN, the framework's functions (Next.js, Nuxt), or a container. Detected from the framework when omitted."
+        }
+      }
+    },
+    "addons": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "database": {
+          "type": "boolean",
+          "description": "A private Postgres database, handed to the app as DATABASE_URL."
+        },
+        "redis": {
+          "type": "boolean",
+          "description": "A Redis sidecar at REDIS_URL=redis://localhost:6379."
+        },
+        "storage": {
+          "description": "A private S3 bucket as S3_BUCKET. true means 90-day retention.",
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "retentionDays": {
+                  "type": "integer",
+                  "enum": [
+                    0,
+                    30,
+                    90,
+                    365
+                  ],
+                  "description": "0 keeps objects forever."
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "schedule": {
+      "type": "object",
+      "description": "Job apps: when the start command runs.",
+      "additionalProperties": false,
+      "properties": {
+        "runs": {
+          "type": "string",
+          "description": "\"every 15 minutes\", a five-field cron line in UTC like \"0 9 * * 1-5\", or rate(...) / cron(...)."
+        },
+        "timeoutMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 360,
+          "default": 60,
+          "description": "A run past this is stopped."
+        }
+      }
+    },
+    "jobs": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Extra scheduled commands on a web app, each run in the app's image as its own task.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "runs",
+          "command"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,19}$"
+          },
+          "runs": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "timeoutMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 360,
+            "default": 60
+          }
+        }
+      }
+    }
+  }
+}

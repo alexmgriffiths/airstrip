@@ -1,7 +1,7 @@
 package stacks
 
 import (
-	"runway/infra/internal/config"
+	"airstrip/infra/internal/config"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsbudgets"
@@ -38,7 +38,7 @@ func NewBillingStack(scope constructs.Construct, id string, props *BillingStackP
 
 	topic := awssns.NewTopic(stack, jsii.String("Alerts"), &awssns.TopicProps{
 		TopicName:   jsii.String(name + "-billing"),
-		DisplayName: jsii.String("Runway " + props.Core.Stage + " billing"),
+		DisplayName: jsii.String(props.Core.ProductName + " " + props.Core.Stage + " billing"),
 	})
 	topic.AddToResourcePolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Principals: &[]awsiam.IPrincipal{awsiam.NewServicePrincipal(jsii.String("budgets.amazonaws.com"), nil)},

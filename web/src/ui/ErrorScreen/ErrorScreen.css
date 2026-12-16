@@ -33,6 +33,14 @@
   color: var(--ink-2);
   max-width: 48ch;
 }
+.errscreen__ref {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+.errscreen__ref code {
+  font-family: var(--mono);
+  user-select: all;
+}
 .errscreen__actions {
   display: flex;
   gap: 8px;

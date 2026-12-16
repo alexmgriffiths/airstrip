@@ -1,9 +1,12 @@
 import { useEffect } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { api, ApiError } from '../../api/client'
+import { api, failure } from '../../api/client'
 import type { UpdateApp } from '../../api/types'
+import { DomainsSection } from '../../components/settings/DomainsSection'
 import { AddOnsSection, BuildSection, DangerSection, GeneralSection, NotificationsSection, SignInSection, SizeSection, VariablesSection } from '../../components/settings/Sections'
 import { useSession } from '../../components/Session'
+import { useFlag } from '../../lib/features'
+import { useProduct } from '../../lib/product'
 import { usePoll } from '../../lib/usePoll'
 import { SideIndex } from '../../ui/SideIndex/SideIndex'
 import { Notice } from '../../ui/Feedback/Feedback'
@@ -13,6 +16,7 @@ import '../../components/settings/Settings.css'
 
 const indexAll = [
   { id: 'general', label: 'General' },
+  { id: 'domains', label: 'Domains' },
   { id: 'build', label: 'Build and run' },
   { id: 'signin', label: 'Sign-in' },
   { id: 'size', label: 'Size and scale' },
@@ -23,15 +27,21 @@ const indexAll = [
 ]
 
 export function Settings() {
+  const product = useProduct()
   const { app, reloadApp } = useApp()
   const isJob = app.kind === 'job'
-  const index = indexAll.filter((i) => !(isJob && i.id === 'signin'))
+  const signInFlag = useFlag('app-sign-in-gating')
+  const domainsFlag = useFlag('custom-domains')
+  const showSignIn = !isJob && signInFlag
+  const showDomains = !isJob && domainsFlag
+  const index = indexAll.filter((i) => (i.id === 'signin' ? showSignIn : i.id === 'domains' ? showDomains : true))
   const { me, meta } = useSession()
   const toast = useToast()
   const navigate = useNavigate()
   const { hash } = useLocation()
   const env = usePoll(() => api.env(app.name), { deps: [app.name] })
-  const notif = usePoll(api.adminNotifications, { deps: [] })
+  const notif = usePoll(api.workspaceNotifications, { deps: [] })
+  const domains = usePoll(() => (isJob ? Promise.resolve([]) : api.domains(app.name)), { deps: [app.name, isJob], intervalMs: 20_000, active: true })
 
   // Arriving with #variables (from the Overview, or an old bookmark) scrolls there once the sections exist.
   useEffect(() => {
@@ -40,7 +50,7 @@ export function Settings() {
     if (el) el.scrollIntoView({ block: 'start' })
   }, [hash])
 
-  const fail = (e: unknown, fallback: string) => toast.fail(e instanceof ApiError ? e.message : fallback)
+  const fail = (e: unknown, fallback: string) => toast.fail(failure(e, fallback))
 
   async function save(patch: UpdateApp) {
     try {
@@ -65,12 +75,40 @@ export function Settings() {
       <div className="settings__sections">
         {app.managedByConfig.length > 0 && (
           <Notice tone="accent">
-            <b>runway.json</b> in the repository sets {app.managedByConfig.join(', ')} on every deployment. To change those, edit the file and push; changes made here are overwritten by the next deploy. Everything else is yours.
+            <b>{product.slug}.json</b> in the repository sets {app.managedByConfig.join(', ')} on every deployment. To change those, edit the file and push; changes made here are overwritten by the next deploy. Everything else is yours.
           </Notice>
         )}
         <GeneralSection app={app} onSave={save} />
+        {showDomains && (
+          <DomainsSection
+            slug={app.slug}
+            baseDomain={meta.baseDomain}
+            domains={domains.data}
+            loading={domains.loading}
+            error={domains.error}
+            onAdd={async (domain) => {
+              try {
+                await api.addDomain(app.name, domain)
+                toast.notify(`Added ${domain}. Create the two records at your DNS provider.`)
+                await domains.reload()
+              } catch (e) {
+                fail(e, 'Could not add the domain.')
+                throw e
+              }
+            }}
+            onRemove={async (domain) => {
+              try {
+                await api.removeDomain(app.name, domain)
+                toast.notify(`Removed ${domain}.`)
+                await domains.reload()
+              } catch (e) {
+                fail(e, 'Could not remove the domain.')
+              }
+            }}
+          />
+        )}
         <BuildSection app={app} onSave={save} />
-        {!isJob && <SignInSection app={app} gating={meta.authGating} isAdmin={me.role === 'admin'} onSave={save} />}
+        {showSignIn && <SignInSection app={app} gating={meta.authGating} workspaceAdmin={me.workspace.role !== 'member'} onSave={save} />}
         <SizeSection app={app} onSave={save} />
         <VariablesSection
           vars={env.data}

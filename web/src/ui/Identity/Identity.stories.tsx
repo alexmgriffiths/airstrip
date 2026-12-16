@@ -23,7 +23,7 @@ export const Marks: Story = {
       <Wordmark size="lg" />
       <div className="row">
         <Avatar name="Alex Griffiths" />
-        <Avatar name="sam@fufild.com" size={32} />
+        <Avatar name="sam@example.com" size={32} />
       </div>
       <div className="row">
         {['next', 'vite', 'node', 'python', 'go', 'static', 'dockerfile', 'unknown-thing'].map((f) => (

@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Outlet, useOutletContext } from 'react-router-dom'
 import { api, ApiError } from '../../api/client'
 import type { App, DbResult, DbTable } from '../../api/types'
+import { DatabaseLimitsChip } from '../../components/database/DatabaseLimitsChip'
+import { DatabaseNotice } from '../../components/database/DatabaseNotice'
+import { useDatabaseControls } from '../../components/database/controls'
 import { SqlConsole, type SqlMode } from '../../components/database/SqlConsole'
 import { bytes, count } from '../../lib/format'
 import { usePoll } from '../../lib/usePoll'
@@ -25,12 +28,14 @@ export const useDb = () => useOutletContext<DbContext>()
 const DRAWER_H = '46vh'
 
 /**
- * The Database tab: sub-tabs for Tables and Schema, and a SQL console that
- * slides up over either. When a query has results they replace the main
- * area until dismissed.
+ * The Database tab: a banner when the database is not simply fine, sub-tabs
+ * for Tables and Schema, the limits chip ("Postgres · 10 connections · 2 GB",
+ * or the state), and a SQL console that slides up over either. When a query
+ * has results they replace the main area until dismissed.
  */
 export function Database() {
-  const { app } = useApp()
+  const { app, reloadApp } = useApp()
+  const db = useDatabaseControls(app, reloadApp)
   // While the database is still empty, re-read the table list: an app
   // usually creates its tables on its first request, often after this tab
   // was opened. Once tables exist the list stays put (Refresh re-reads it),
@@ -74,6 +79,7 @@ export function Database() {
 
   return (
     <div className="db">
+      <DatabaseNotice database={app.database} canResume={db.canResume} onResume={db.onResume} reliableStorageGb={db.reliable?.storageGb} settingsTo={db.settingsTo} />
       <div className="db__bar">
         <Tabs
           ariaLabel="Database sections"
@@ -83,6 +89,7 @@ export function Database() {
           ]}
         />
         <div className="db__bar-actions">
+          {app.database && <DatabaseLimitsChip database={app.database} canResume={db.canResume} onResume={db.onResume} reliable={db.reliable} settingsTo={db.settingsTo} />}
           {showResult && (
             <Button size="sm" variant="ghost" onClick={() => setResult(null)}>
               Back to tables

@@ -13,22 +13,28 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"airstrip/api/internal/domain"
 )
 
 // Spec is everything the template needs. The control plane fills it from the
 // app record plus the platform configuration it was booted with.
 type Spec struct {
-	Platform string // "runway"
-	Stage    string // "sandbox"
-	AppName  string
-	Hostname string // {app}.{baseDomain}
-	ImageURI string // {registry}/{platform}/{app}@sha256:...
+	Generation string
+	Platform   string // the platform slug; names the stack, log group, env prefix
+	Stage      string // "sandbox"
+	AppSlug    string // the app's infrastructure name; every resource derives from it
+	Hostname   string // {slug}.{baseDomain}
+	ImageURI   string // {registry}/{platform}/{app}@sha256:...
 
 	Port       int
 	HealthPath string
 	CPU        int
 	MemoryMB   int
 	Replicas   int
+	// Tier picks the capacity provider: "reliable" runs on on-demand
+	// Fargate; anything else (the default, "standard") on Fargate Spot.
+	Tier string
 
 	// Platform wiring.
 	Region           string
@@ -52,7 +58,8 @@ type Spec struct {
 	OIDCClientID        string // the shared Dex client id
 	OIDCClientSecretArn string // Secrets Manager ARN of the client secret
 	RulePriority        int
-	SSMParamPrefix      string   // /runway/sandbox/apps/{app}
+	RuntimeParamPrefix  string   // immutable secret snapshot; role permissions remain app-scoped
+	SSMParamPrefix      string   // /{platform}/{stage}/apps/{app}
 	SecretKeys          []string // env var names, one SSM SecureString each
 	LogRetentionDay     int
 	// Jobs are commands run inside the app's image on a schedule: one
@@ -66,6 +73,50 @@ type Spec struct {
 	// the image, so TLS to the shared Postgres verifies instead of failing
 	// (Node's pg checks the chain; nothing else does). "" leaves it out.
 	CABundlePath string
+	// ExtraHosts are the app's active custom domains, matched by the
+	// listener rule alongside Hostname. The rule's host-header condition
+	// takes at most MaxRuleHosts values in total (an AWS quota).
+	ExtraHosts []string
+
+	// Runtime picks the template shape: container (the default, a Fargate
+	// service behind the load balancer) or serverless (the adapter's
+	// functions, see serverless.go). A static app has no stack.
+	Runtime    domain.Runtime
+	Serverless Serverless
+}
+
+// MaxRuleHosts is the AWS quota for values in one rule's host-header
+// condition: the platform hostname plus up to four custom domains.
+const MaxRuleHosts = 5
+
+// RuleHosts is the sorted, de-duplicated host list the listener rule
+// matches: Hostname plus ExtraHosts.
+func (s Spec) RuleHosts() []string {
+	seen := map[string]bool{s.Hostname: true}
+	hosts := []string{s.Hostname}
+	for _, h := range s.ExtraHosts {
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	return hosts
+}
+
+// Capacity providers the platform cluster offers.
+const (
+	CapacityFargate     = "FARGATE"
+	CapacityFargateSpot = "FARGATE_SPOT"
+)
+
+// capacityProvider is what the tier maps to. Only "reliable" leaves Spot.
+func (s Spec) capacityProvider() string {
+	if s.Tier == "reliable" {
+		return CapacityFargate
+	}
+	return CapacityFargateSpot
 }
 
 // Job is one scheduled command.
@@ -91,23 +142,37 @@ func Render(s Spec) (string, error) {
 	if s.HealthPath == "" {
 		s.HealthPath = "/"
 	}
+	if s.Runtime.OrDefault() == domain.RuntimeServerless {
+		resources, outs := renderServerless(s)
+		tmpl := map[string]any{
+			"AWSTemplateFormatVersion": "2010-09-09",
+			"Description":              fmt.Sprintf("%s app %s, serverless (managed by the %s control plane; do not edit by hand)", s.Platform, s.AppSlug, s.Platform),
+			"Resources":                resources,
+			"Outputs":                  outs,
+		}
+		b, err := json.MarshalIndent(tmpl, "", "  ")
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	}
 	keys := append([]string(nil), s.SecretKeys...)
 	sort.Strings(keys)
 
 	tags := []map[string]string{
 		{"Key": "platform", "Value": s.Platform},
 		{"Key": "stage", "Value": s.Stage},
-		{"Key": "app", "Value": s.AppName},
+		{"Key": "app", "Value": s.AppSlug},
 	}
 
 	paramArn := func(key string) string {
-		return fmt.Sprintf("arn:aws:ssm:%s:%s:parameter%s/%s", s.Region, s.AccountID, s.SSMParamPrefix, key)
+		return fmt.Sprintf("arn:aws:ssm:%s:%s:parameter%s/%s", s.Region, s.AccountID, runtimeParamPrefix(s), key)
 	}
 
 	env := []map[string]string{
 		{"Name": "PORT", "Value": fmt.Sprint(s.Port)},
-		{"Name": "RUNWAY_APP", "Value": s.AppName},
-		{"Name": "RUNWAY_URL", "Value": "https://" + s.Hostname},
+		{"Name": s.EnvPrefix() + "_APP", "Value": s.AppSlug},
+		{"Name": s.EnvPrefix() + "_URL", "Value": "https://" + s.Hostname},
 		{"Name": "NODE_ENV", "Value": "production"},
 	}
 	if s.HasCache {
@@ -121,7 +186,7 @@ func Render(s Spec) (string, error) {
 			map[string]string{"Name": "PGSSLROOTCERT", "Value": s.CABundlePath},
 		)
 	}
-	bucket := BucketName(s.Platform, s.AppName, s.AccountID)
+	bucket := BucketName(s.Platform, s.AppSlug, s.AccountID)
 	if s.HasStorage {
 		env = append(env,
 			map[string]string{"Name": "S3_BUCKET", "Value": bucket},
@@ -134,8 +199,8 @@ func Render(s Spec) (string, error) {
 		secrets = append(secrets, map[string]string{"Name": k, "ValueFrom": paramArn(k)})
 	}
 
-	logGroupName := "/ecs/" + s.Platform + "/" + s.AppName
-	roleName := s.Platform + "-app-" + s.AppName
+	logGroupName := "/ecs/" + s.Platform + "/" + s.ResourceSlug()
+	roleName := s.Platform + "-app-" + s.ResourceSlug()
 
 	resources := map[string]any{
 		"LogGroup": map[string]any{
@@ -149,7 +214,7 @@ func Render(s Spec) (string, error) {
 		"SecurityGroup": map[string]any{
 			"Type": "AWS::EC2::SecurityGroup",
 			"Properties": map[string]any{
-				"GroupDescription": s.Platform + " app " + s.AppName,
+				"GroupDescription": s.Platform + " app " + s.AppSlug,
 				"VpcId":            s.VpcID,
 				"SecurityGroupIngress": []map[string]any{{
 					"IpProtocol":            "tcp",
@@ -252,7 +317,7 @@ func Render(s Spec) (string, error) {
 				"Priority":    s.RulePriority,
 				"Conditions": []map[string]any{{
 					"Field":            "host-header",
-					"HostHeaderConfig": map[string]any{"Values": []string{s.Hostname}},
+					"HostHeaderConfig": map[string]any{"Values": s.RuleHosts()},
 				}},
 				"Actions": ruleActions(s),
 			},
@@ -263,9 +328,10 @@ func Render(s Spec) (string, error) {
 			"Properties": map[string]any{
 				"ServiceName": roleName,
 				"Cluster":     s.ClusterName,
-				// Spot: same per-task isolation, roughly a third of the price.
-				// ECS restarts a reclaimed task; fine for a sandbox.
-				"CapacityProviderStrategy": []map[string]any{{"CapacityProvider": "FARGATE_SPOT", "Weight": 1, "Base": 0}},
+				// Standard tier is Spot: same per-task isolation, roughly a
+				// third of the price, and ECS restarts a reclaimed task.
+				// Reliable is on-demand Fargate.
+				"CapacityProviderStrategy": []map[string]any{{"CapacityProvider": s.capacityProvider(), "Weight": 1, "Base": 0}},
 				"TaskDefinition":           ref("TaskDefinition", ""),
 				"DesiredCount":             s.Replicas,
 				// Start the new task before stopping the old one, so a push
@@ -366,7 +432,7 @@ func Render(s Spec) (string, error) {
 		resources["SecurityGroup"] = map[string]any{
 			"Type": "AWS::EC2::SecurityGroup",
 			"Properties": map[string]any{
-				"GroupDescription": s.Platform + " app " + s.AppName + " (job)",
+				"GroupDescription": s.Platform + " app " + s.AppSlug + " (job)",
 				"VpcId":            s.VpcID,
 				"SecurityGroupEgress": []map[string]any{{
 					"IpProtocol": "-1", "CidrIp": "0.0.0.0/0", "Description": "egress via NAT",
@@ -385,14 +451,14 @@ func Render(s Spec) (string, error) {
 				"FromPort":              5432,
 				"ToPort":                5432,
 				"SourceSecurityGroupId": ref("SecurityGroup", "GroupId"),
-				"Description":           "from app " + s.AppName,
+				"Description":           "from app " + s.AppSlug,
 			},
 		}
 	}
 
 	tmpl := map[string]any{
 		"AWSTemplateFormatVersion": "2010-09-09",
-		"Description":              fmt.Sprintf("%s app %s (managed by the %s control plane; do not edit by hand)", s.Platform, s.AppName, s.Platform),
+		"Description":              fmt.Sprintf("%s app %s (managed by the %s control plane; do not edit by hand)", s.Platform, s.AppSlug, s.Platform),
 		"Resources":                resources,
 		"Outputs":                  outputs(s),
 	}
@@ -438,7 +504,7 @@ func ruleActions(s Spec) []map[string]any {
 			"ClientSecret":             "{{resolve:secretsmanager:" + s.OIDCClientSecretArn + ":SecretString}}",
 			"OnUnauthenticatedRequest": "authenticate",
 			"Scope":                    "openid email profile",
-			"SessionCookieName":        "RunwayAuth",
+			"SessionCookieName":        "AppSignIn",
 			"SessionTimeout":           28800,
 		},
 	}, forward}
@@ -547,7 +613,7 @@ func addJobs(s Spec, resources map[string]any, roleName string, tags []map[strin
 			"Type": "AWS::Scheduler::Schedule",
 			"Properties": map[string]any{
 				"Name":                       roleName + "-" + j.Name,
-				"Description":                fmt.Sprintf("%s job %q for app %s", s.Platform, j.Name, s.AppName),
+				"Description":                fmt.Sprintf("%s job %q for app %s", s.Platform, j.Name, s.AppSlug),
 				"ScheduleExpression":         j.Schedule,
 				"ScheduleExpressionTimezone": "UTC",
 				"FlexibleTimeWindow":         map[string]any{"Mode": "OFF"},
@@ -562,7 +628,7 @@ func addJobs(s Spec, resources map[string]any, roleName string, tags []map[strin
 						"TaskDefinitionArn":        ref("TaskDefinition", ""),
 						"TaskCount":                1,
 						"Group":                    JobGroup(j.Name),
-						"CapacityProviderStrategy": []map[string]any{{"CapacityProvider": "FARGATE_SPOT", "Weight": 1}},
+						"CapacityProviderStrategy": []map[string]any{{"CapacityProvider": s.capacityProvider(), "Weight": 1}},
 						"PlatformVersion":          "LATEST",
 						"PropagateTags":            "TASK_DEFINITION",
 						"NetworkConfiguration": map[string]any{
@@ -634,24 +700,47 @@ func Validate(s Spec) error {
 			missing = append(missing, name)
 		}
 	}
-	check("AppName", s.AppName)
+	check("AppName", s.AppSlug)
 	check("Hostname", s.Hostname)
-	check("ImageURI", s.ImageURI)
 	check("Region", s.Region)
 	check("AccountID", s.AccountID)
 	check("VpcID", s.VpcID)
-	check("ClusterName", s.ClusterName)
-	check("ListenerArn", s.ListenerArn)
-	check("AlbSgID", s.AlbSgID)
 	check("SSMParamPrefix", s.SSMParamPrefix)
 	if len(s.SubnetIDs) == 0 {
 		missing = append(missing, "SubnetIDs")
 	}
+	if s.Runtime.OrDefault() == domain.RuntimeServerless {
+		check("SitesBucket", s.Serverless.SitesBucket)
+		check("ArtifactKey", s.Serverless.ArtifactKey)
+		check("Adapter", s.Serverless.Adapter)
+		if len(missing) > 0 {
+			return fmt.Errorf("stack spec missing: %s", strings.Join(missing, ", "))
+		}
+		return nil
+	}
+	check("ImageURI", s.ImageURI)
+	check("ClusterName", s.ClusterName)
+	check("ListenerArn", s.ListenerArn)
+	check("AlbSgID", s.AlbSgID)
 	if s.RulePriority <= 1 {
 		missing = append(missing, "RulePriority")
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("stack spec missing: %s", strings.Join(missing, ", "))
 	}
+	if n := len(s.RuleHosts()); n > MaxRuleHosts {
+		return fmt.Errorf("the load balancer matches at most %d hostnames per app; this app has %d (its platform address plus %d custom domains)", MaxRuleHosts, n, n-1)
+	}
 	return nil
+}
+
+// EnvPrefix is the upper-cased platform slug that prefixes the variables
+// every container gets ({PREFIX}_APP, {PREFIX}_URL).
+func (s Spec) EnvPrefix() string { return strings.ToUpper(s.Platform) }
+
+func runtimeParamPrefix(s Spec) string {
+	if s.RuntimeParamPrefix != "" {
+		return s.RuntimeParamPrefix
+	}
+	return s.SSMParamPrefix
 }

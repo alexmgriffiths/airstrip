@@ -1,0 +1,66 @@
+.ws-general__addr {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+.member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.member__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+.member__name {
+  font-weight: 500;
+}
+.member__email {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+.invite-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  max-width: 640px;
+}
+.invite-link__url {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+.invite-form {
+  max-width: 520px;
+}
+.ws-scan__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ws-scan__line {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+.ws-scan__note {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  max-width: 640px;
+}
+
+/* GitHub installations nobody has claimed yet */
+.claimable__title {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}

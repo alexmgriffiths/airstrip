@@ -8,13 +8,15 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	cwltypes "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go-v2/service/ecs"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
 // TaskIP is one running task's private address, attributed to its service.
 type TaskIP struct {
-	Service string // ECS service name, e.g. runway-app-echo
+	Service string // ECS service name, e.g. {platform}-app-echo
 	TaskARN string
 	IP      string
 }
@@ -28,11 +30,42 @@ type Egress interface {
 	// Query runs one Logs Insights query to completion and returns each
 	// result row as field name -> value.
 	Query(ctx context.Context, group, query string, start, end time.Time, limit int32) ([]map[string]string, error)
+	// InterfaceIPs lists the private addresses of the VPC network
+	// interfaces in one security group: a serverless app's functions run
+	// in a group of their own, so those interfaces belong to it alone.
+	InterfaceIPs(ctx context.Context, securityGroupID string) ([]string, error)
 }
 
 type egressClient struct {
 	ecs  *ecs.Client
 	logs *cloudwatchlogs.Client
+	ec2  *ec2.Client
+}
+
+func (e *egressClient) InterfaceIPs(ctx context.Context, securityGroupID string) ([]string, error) {
+	if e.ec2 == nil || securityGroupID == "" {
+		return nil, nil
+	}
+	var out []string
+	var token *string
+	for {
+		res, err := e.ec2.DescribeNetworkInterfaces(ctx, &ec2.DescribeNetworkInterfacesInput{
+			Filters:   []ec2types.Filter{{Name: aws.String("group-id"), Values: []string{securityGroupID}}},
+			NextToken: token,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, ni := range res.NetworkInterfaces {
+			if ip := aws.ToString(ni.PrivateIpAddress); ip != "" {
+				out = append(out, ip)
+			}
+		}
+		if res.NextToken == nil {
+			return out, nil
+		}
+		token = res.NextToken
+	}
 }
 
 func (e *egressClient) RunningTaskIPs(ctx context.Context, cluster string) ([]TaskIP, error) {

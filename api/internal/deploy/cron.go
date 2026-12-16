@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"runway/api/internal/awsx"
-	"runway/api/internal/domain"
-	"runway/api/internal/schedule"
-	"runway/api/internal/stacktemplate"
-	"runway/api/internal/store"
+	"airstrip/api/internal/awsx"
+	"airstrip/api/internal/domain"
+	"airstrip/api/internal/schedule"
+	"airstrip/api/internal/stacktemplate"
+	"airstrip/api/internal/store"
 )
 
 // Scheduled jobs. A job is a command run inside the app's own image on a
@@ -32,7 +32,6 @@ const (
 	defaultJobTimeout = 60
 	maxJobTimeout     = 360
 	jobRunRetention   = 30 * 24 * time.Hour
-	maxJobsPerApp     = 10
 )
 
 // JobInput is what the API accepts for a job.
@@ -93,15 +92,15 @@ func (s *Service) CreateJob(ctx context.Context, actor domain.User, app domain.A
 	if !jobNameRe.MatchString(name) {
 		return domain.CronJob{}, fmt.Errorf("%w: the name is lowercase letters, digits and dashes, up to 20 characters", ErrBadJob)
 	}
-	if len(s.cfg.PlatformName+"-app-"+app.Name+"-"+name) > 64 {
+	if len(s.jobScheduleName(app, name)) > 64 {
 		return domain.CronJob{}, fmt.Errorf("%w: the app and job names together are too long; pick a shorter job name", ErrBadJob)
 	}
 	existing, err := cs.ListCronJobs(ctx, app.ID)
 	if err != nil {
 		return domain.CronJob{}, err
 	}
-	if len(existing) >= maxJobsPerApp {
-		return domain.CronJob{}, fmt.Errorf("%w: an app can have up to %d jobs", ErrBadJob, maxJobsPerApp)
+	if maxJobs := domain.LimitsFor(app.Tier).MaxJobs; len(existing) >= maxJobs {
+		return domain.CronJob{}, fmt.Errorf("%w: an app on the %s tier can have up to %d jobs.%s", ErrBadJob, tierOf(app), maxJobs, domain.RaiseTier(app.Tier))
 	}
 	job := domain.CronJob{AppID: app.ID, Name: name, TimeoutMinutes: defaultJobTimeout, Enabled: true, CreatedBy: actor.Email}
 	if err := applyJobInput(&job, in); err != nil {
@@ -153,6 +152,9 @@ func (s *Service) DeleteJob(ctx context.Context, actor domain.User, app domain.A
 
 // RunJob starts one run right now, outside the schedule.
 func (s *Service) RunJob(ctx context.Context, actor domain.User, app domain.App, name string) (domain.CronRun, error) {
+	if err := s.billingCheck(ctx, app.WorkspaceID); err != nil {
+		return domain.CronRun{}, err
+	}
 	if s.aws == nil {
 		return domain.CronRun{}, ErrAWSUnavailable
 	}
@@ -167,7 +169,7 @@ func (s *Service) RunJob(ctx context.Context, actor domain.User, app domain.App,
 	if _, err := s.store.LiveDeployment(ctx, app.ID); errors.Is(err, store.ErrNotFound) {
 		return domain.CronRun{}, ErrNoImage
 	}
-	service := s.cfg.PlatformName + "-app-" + app.Name
+	service := s.serviceName(app)
 	arn, err := s.aws.Tasks.RunTask(ctx, s.cfg.ECSCluster, service, service, stacktemplate.JobGroup(job.Name), jobCommand(app, job))
 	if err != nil {
 		return domain.CronRun{}, err
@@ -342,7 +344,7 @@ func (s *Service) watchJobs(ctx context.Context, cs CronStore) error {
 	}
 	appByFamily := make(map[string]domain.App, len(apps))
 	for _, a := range apps {
-		appByFamily[s.cfg.PlatformName+"-app-"+a.Name] = a
+		appByFamily[s.serviceName(a)] = a
 	}
 	jobByKey := make(map[string]domain.CronJob, len(jobs))
 	for _, j := range jobs {
@@ -388,7 +390,7 @@ func (s *Service) watchJobs(ctx context.Context, cs CronStore) error {
 		} else if job, ok := jobByKey[app.ID+"/"+jobName]; ok {
 			limit := time.Duration(job.TimeoutMinutes) * time.Minute
 			if job.TimeoutMinutes > 0 && now.Sub(run.StartedAt) > limit {
-				reason := fmt.Sprintf("runway: exceeded the job's %d-minute limit", job.TimeoutMinutes)
+				reason := fmt.Sprintf("timed out: exceeded the job's %d-minute limit", job.TimeoutMinutes)
 				if err := s.aws.Tasks.StopTask(ctx, s.cfg.ECSCluster, task.ARN, reason); err != nil {
 					s.log.Warn("stop overrunning job", "app", app.Name, "job", jobName, "err", err)
 				} else {
@@ -399,6 +401,15 @@ func (s *Service) watchJobs(ctx context.Context, cs CronStore) error {
 				}
 			}
 		}
+
+		if task.LastStatus == "STOPPED" && !task.CreatedAt.IsZero() && !task.StoppedAt.IsZero() && task.CPU > 0 {
+			if usage, ok := s.store.(jobUsageStore); ok {
+				if err := usage.ObserveJobUsage(ctx, app.Slug, domain.JobUsage{TaskARN: task.ARN, CPU: task.CPU, CreatedAt: task.CreatedAt, StartedAt: task.StartedAt, StoppedAt: task.StoppedAt}); err != nil {
+					return err
+				}
+			}
+		}
+
 		if err := cs.UpsertCronRun(ctx, run); err != nil {
 			return err
 		}
@@ -409,7 +420,7 @@ func (s *Service) watchJobs(ctx context.Context, cs CronStore) error {
 // verdict reads a stopped task: exit 0 is success, any other exit is a
 // failure, and a stop with no exit code is whatever stopped it.
 func verdict(task awsx.TaskInfo) (domain.CronRunStatus, string) {
-	if strings.HasPrefix(task.StoppedReason, "runway: exceeded") {
+	if strings.HasPrefix(task.StoppedReason, "timed out: exceeded") {
 		return domain.CronRunTimedOut, task.StoppedReason
 	}
 	if task.ExitCode != nil {
@@ -419,4 +430,34 @@ func verdict(task awsx.TaskInfo) (domain.CronRunStatus, string) {
 		return domain.CronRunFailed, fmt.Sprintf("exited with code %d", *task.ExitCode)
 	}
 	return domain.CronRunStopped, task.StoppedReason
+}
+
+// tierOf is the app's tier for a message, defaulting to standard for an
+// app stored before tiers existed.
+func tierOf(app domain.App) domain.AppTier {
+	if app.Tier == "" {
+		return domain.TierStandard
+	}
+	return app.Tier
+}
+
+// checkJobsFitTier refuses a tier change that would leave the app with
+// more scheduled jobs than the tier it is moving to allows.
+func (s *Service) checkJobsFitTier(ctx context.Context, app domain.App) error {
+	cs, err := s.cronStore()
+	if err != nil {
+		return nil // no job storage on this store; nothing to check
+	}
+	jobs, err := cs.ListCronJobs(ctx, app.ID)
+	if err != nil {
+		return err
+	}
+	n := len(jobs)
+	if app.Kind == domain.AppKindJob && n > 0 {
+		n-- // the app's own schedule is not one of its jobs
+	}
+	if maxJobs := domain.LimitsFor(app.Tier).MaxJobs; n > maxJobs {
+		return fmt.Errorf("%w: the app has %d scheduled jobs and the %s tier allows %d; delete some first", ErrBadJob, n, tierOf(app), maxJobs)
+	}
+	return nil
 }

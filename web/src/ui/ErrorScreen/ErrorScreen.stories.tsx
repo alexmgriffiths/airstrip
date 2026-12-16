@@ -22,7 +22,7 @@ export const Plain: Story = {}
 export const NotFound: Story = {
   args: {
     title: 'Nothing here',
-    message: "That address doesn't match anything in Runway.",
+    message: "That address doesn't match anything in Airstrip.",
     actions: <Button to="/">Back to apps</Button>,
   },
 }

@@ -1,17 +1,33 @@
 import { useState } from 'react'
+import { useProduct } from '../../lib/product'
 import './Identity.css'
 
-/** The Fufild mark, sized in pixels. Used in the corner and nowhere else. */
+/**
+ * The product mark: the first letter of the product name on an accent tile,
+ * sized in pixels. Used in the corner and nowhere else. `public/favicon.svg`
+ * is the same tile drawn by hand, since a favicon cannot load the font.
+ */
 export function Mark({ size = 20 }: { size?: number }) {
-  return <img className="mark" src="/fufild-mark.png" width={size} height={size} alt="" aria-hidden="true" />
+  const { name } = useProduct()
+  const letter = name.trim().charAt(0).toUpperCase() || '?'
+  return (
+    <svg className="mark" width={size} height={size} viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+      <rect width="32" height="32" rx="7" fill="var(--accent, #2f4de0)" />
+      {/* Baseline at 24 with a 22px face puts the cap height between 8 and 24, like the favicon. */}
+      <text x="16" y="24" textAnchor="middle" fontFamily="var(--font)" fontWeight="700" fontSize="22" fill="#fff">
+        {letter}
+      </text>
+    </svg>
+  )
 }
 
 /** Mark plus the product name. Links home when `href` is given. */
 export function Wordmark({ size = 'md' }: { size?: 'md' | 'lg' }) {
+  const { name } = useProduct()
   return (
     <span className={`wordmark wordmark--${size}`}>
       <Mark size={size === 'lg' ? 28 : 20} />
-      <span className="wordmark__name">Runway</span>
+      <span className="wordmark__name">{name}</span>
     </span>
   )
 }

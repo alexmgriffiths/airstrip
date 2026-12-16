@@ -28,6 +28,16 @@ export function clock(iso: string): string {
   return d.toLocaleTimeString([], { hour12: false })
 }
 
+/** "15:21" local time; "2 Sep, 15:21" once it is not today. For "until" phrases. */
+export function clockShort(iso: string | null | undefined, now = new Date()): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+  return sameDay ? time : `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${time}`
+}
+
 /** "2 Sep 2026, 10:31". */
 export function dateTime(iso: string | null | undefined): string {
   if (!iso) return ''

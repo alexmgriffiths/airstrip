@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { api } from '../../api/client'
 import type { EgressResult, MetricRangeName } from '../../api/types'
 import { bytes, count } from '../../lib/format'
+import { useProduct } from '../../lib/product'
 import { relativeTime } from '../../lib/time'
 import { usePoll } from '../../lib/usePoll'
 import { Button } from '../../ui/Button/Button'
@@ -25,17 +26,19 @@ const RANGES: { value: MetricRangeName; label: string }[] = [
  * What the app's tasks talked to: every name they looked up and every
  * endpoint outside the VPC they connected to, from the DNS query and flow
  * logs. Reads are slow (two log queries), so this refreshes on demand and
- * every five minutes, not every ten seconds. Admins only: this is moderation
- * evidence, and the people deploying apps do not get to see it.
+ * every five minutes, not every ten seconds. Operators only: this is
+ * moderation evidence, and the people deploying apps do not get to see it.
  */
 export function Egress() {
   const { app } = useApp()
   const { me } = useSession()
-  const isAdmin = me.role === 'admin'
+  const operator = me.operator
+  const { name: productName } = useProduct()
   const [range, setRange] = useState<MetricRangeName>('24h')
-  // Members never even issue the request; the API would refuse it anyway.
-  const e = usePoll<EgressResult | null>(() => (isAdmin ? api.egress(app.name, range) : Promise.resolve(null)), { intervalMs: 300_000, active: isAdmin, deps: [app.name, range, isAdmin] })
-  if (!isAdmin) return <Notice tone="warn">Egress logs are visible to admins only.</Notice>
+  // Non-operators never even issue the request; the API would refuse it anyway.
+  const e = usePoll<EgressResult | null>(() => (operator ? api.egress(app.name, range) : Promise.resolve(null)), { intervalMs: 300_000, active: operator, deps: [app.name, range, operator] })
+  if (!operator) return <Notice tone="warn">Egress logs are visible to the {productName} team only.</Notice>
+  if (app.runtime === 'static') return <Notice tone="info">This app is static files on a CDN. It runs no server, so it makes no outbound connections and there is nothing to show here.</Notice>
   return (
     <div className="stack stack--lg">
       <div className="row row--between row--wrap">

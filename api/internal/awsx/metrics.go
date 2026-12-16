@@ -2,6 +2,7 @@ package awsx
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -70,13 +71,24 @@ func (m *metricClient) Series(ctx context.Context, queries []MetricQuery, start,
 			return nil, err
 		}
 		for _, r := range res.MetricDataResults {
+			if r.StatusCode != cwtypes.StatusCodeComplete && r.StatusCode != cwtypes.StatusCodePartialData {
+				return nil, fmt.Errorf("metric %s unavailable: %s", aws.ToString(r.Id), r.StatusCode)
+			}
 			id := aws.ToString(r.Id)
 			for i := range r.Timestamps {
 				out[id] = append(out[id], Point{Time: r.Timestamps[i], Value: r.Values[i]})
 			}
 		}
 		if res.NextToken == nil {
+			for _, r := range res.MetricDataResults {
+				if r.StatusCode != cwtypes.StatusCodeComplete {
+					return nil, fmt.Errorf("incomplete metric %s", aws.ToString(r.Id))
+				}
+			}
 			break
+		}
+		if page == 19 {
+			return nil, fmt.Errorf("metric query exceeded pagination limit")
 		}
 		in.NextToken = res.NextToken
 	}

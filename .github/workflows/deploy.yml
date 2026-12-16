@@ -1,4 +1,4 @@
-# Deploys the Runway platform itself. Apps deployed *through* Runway never
+# Deploys the platform itself. Apps deployed *through* it never
 # touch this workflow.
 #
 # Order matters on a fresh account: the image is pushed first (the build
@@ -6,8 +6,8 @@
 # service is rolled only when CDK did not already do it.
 #
 # Requires, as repository variables:
-#   vars.SANDBOX_AWS_ACCOUNT_ID   the dedicated sandbox account
-# No long-lived secrets: auth is GitHub OIDC -> GitHubActions-runway-sandbox.
+#   vars.SANDBOX_AWS_ACCOUNT_ID   the AWS account the platform runs in
+# No long-lived secrets: auth is GitHub OIDC -> GitHubActions-{platform}-{stage}.
 name: deploy
 
 on:
@@ -31,7 +31,11 @@ concurrency:
 env:
   AWS_REGION: us-east-1
   STAGE: sandbox
-  ROLE_ARN: arn:aws:iam::${{ vars.SANDBOX_AWS_ACCOUNT_ID }}:role/GitHubActions-runway-sandbox
+  # The platform slug and display name. Every ECR repository, role and SSM
+  # path below derives from PLATFORM; the CDK stacks read both.
+  PLATFORM: ${{ vars.PLATFORM || 'airstrip' }}
+  PRODUCT_NAME: ${{ vars.PRODUCT_NAME || 'Airstrip' }}
+  ROLE_ARN: arn:aws:iam::${{ vars.SANDBOX_AWS_ACCOUNT_ID }}:role/GitHubActions-${{ vars.PLATFORM || 'airstrip' }}-sandbox
 
 jobs:
   changes:
@@ -46,7 +50,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "infra=${{ inputs.infra }}" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if git diff --name-only HEAD~1 HEAD | grep -qE '^(infra/|builder/|dex/)'; then
+          if git diff --name-only HEAD~1 HEAD | grep -qE '^(infra/|builder/|dex/|pooler/)'; then
             echo "infra=true" >> "$GITHUB_OUTPUT"
           else
             echo "infra=false" >> "$GITHUB_OUTPUT"
@@ -67,7 +71,7 @@ jobs:
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
         run: |
-          IMAGE="$REGISTRY/runway/control-plane"
+          IMAGE="$REGISTRY/$PLATFORM/control-plane"
           docker build --platform linux/amd64 -t "$IMAGE:${{ github.sha }}" -t "$IMAGE:latest" .
           docker push "$IMAGE:${{ github.sha }}"
           docker push "$IMAGE:latest"
@@ -75,16 +79,26 @@ jobs:
           # CI owns this repository (created idempotently) rather than CDK, so a
           # brand-new repo has somewhere to receive its first push before the
           # infra job runs.
-          aws ecr describe-repositories --repository-names runway/dex >/dev/null 2>&1 \
-            || aws ecr create-repository --repository-name runway/dex \
+          aws ecr describe-repositories --repository-names "$PLATFORM"/dex >/dev/null 2>&1 \
+            || aws ecr create-repository --repository-name "$PLATFORM"/dex \
                  --image-scanning-configuration scanOnPush=true >/dev/null
           # Same retention as the app repos: one image per deploy, keep the last 20.
-          aws ecr put-lifecycle-policy --repository-name runway/dex --lifecycle-policy-text \
+          aws ecr put-lifecycle-policy --repository-name "$PLATFORM"/dex --lifecycle-policy-text \
             '{"rules":[{"rulePriority":1,"description":"keep last 20","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":20},"action":{"type":"expire"}}]}' >/dev/null
-          DEX="$REGISTRY/runway/dex"
+          DEX="$REGISTRY/$PLATFORM/dex"
           docker build --platform linux/amd64 -t "$DEX:${{ github.sha }}" -t "$DEX:latest" ./dex
           docker push "$DEX:${{ github.sha }}"
           docker push "$DEX:latest"
+          # The connection pooler image, same arrangement as Dex.
+          aws ecr describe-repositories --repository-names "$PLATFORM"/pooler >/dev/null 2>&1 \
+            || aws ecr create-repository --repository-name "$PLATFORM"/pooler \
+                 --image-scanning-configuration scanOnPush=true >/dev/null
+          aws ecr put-lifecycle-policy --repository-name "$PLATFORM"/pooler --lifecycle-policy-text \
+            '{"rules":[{"rulePriority":1,"description":"keep last 20","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":20},"action":{"type":"expire"}}]}' >/dev/null
+          POOLER="$REGISTRY/$PLATFORM/pooler"
+          docker build --platform linux/amd64 -t "$POOLER:${{ github.sha }}" -t "$POOLER:latest" ./pooler
+          docker push "$POOLER:${{ github.sha }}"
+          docker push "$POOLER:latest"
 
   infra:
     needs: [changes, image]
@@ -109,9 +123,31 @@ jobs:
       - name: Deploy all stacks with the freshly pushed image
         env:
           IMAGE_TAG: ${{ github.sha }}
+          # The platform slug and display name the stacks bake into every name.
+          PLATFORM_NAME: ${{ env.PLATFORM }}
+          PRODUCT_NAME: ${{ env.PRODUCT_NAME }}
+          # CI trust (the oidc stack) is for this repository, whoever owns it.
+          GITHUB_ORG: ${{ github.repository_owner }}
+          GITHUB_REPO: ${{ github.event.repository.name }}
+          # Optional repository variables: the operators bootstrapped on
+          # sign-in, the Google Workspace domain app sign-in is pinned to.
+          OPERATOR_GITHUB_LOGINS: ${{ vars.OPERATOR_GITHUB_LOGINS }}
+          # The Dex broker (app sign-in) is optional: set the DEX_ENABLED
+          # repository variable to "true" to create its stack. Off by default;
+          # app sign-in is also behind the app-sign-in-gating feature flag.
+          DEX_ENABLED: ${{ vars.DEX_ENABLED || 'false' }}
+          DEX_ALLOWED_DOMAIN: ${{ vars.DEX_ALLOWED_DOMAIN }}
           # Budget alarm recipients and line (repository variables; optional).
           BUDGET_EMAILS: ${{ vars.BUDGET_EMAILS }}
           BUDGET_MONTHLY_USD: ${{ vars.BUDGET_MONTHLY_USD }}
+          # Telemetry: the platform's own OpenObserve backend (the telemetry
+          # stack) by default. OTEL_ENDPOINT (an OTLP/HTTP base URL: SigNoz
+          # cloud, Jaeger) names a hosted backend instead and skips the stack;
+          # TELEMETRY_ENABLED=false turns both off.
+          OTEL_ENDPOINT: ${{ vars.OTEL_ENDPOINT }}
+          TELEMETRY_ENABLED: ${{ vars.TELEMETRY_ENABLED || 'true' }}
+          OPENOBSERVE_VERSION: ${{ vars.OPENOBSERVE_VERSION || 'v0.92.2' }}
+          TELEMETRY_RETENTION_DAYS: ${{ vars.TELEMETRY_RETENTION_DAYS || '30' }}
         run: cdk deploy --all --require-approval never --no-notices -a "go run ./cmd/infra/main.go"
 
   roll:
@@ -127,9 +163,9 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
       - name: Register task definition and roll
         run: |
-          CLUSTER=$(aws ssm get-parameter --name /runway/sandbox/ecs/cluster/name --query Parameter.Value --output text)
-          SERVICE=$(aws ssm get-parameter --name /runway/sandbox/control-plane/ecs/service --query Parameter.Value --output text)
-          REPO=$(aws ssm get-parameter --name /runway/sandbox/control-plane/ecr/uri --query Parameter.Value --output text)
+          CLUSTER=$(aws ssm get-parameter --name "/$PLATFORM/$STAGE/"ecs/cluster/name --query Parameter.Value --output text)
+          SERVICE=$(aws ssm get-parameter --name "/$PLATFORM/$STAGE/"control-plane/ecs/service --query Parameter.Value --output text)
+          REPO=$(aws ssm get-parameter --name "/$PLATFORM/$STAGE/"control-plane/ecr/uri --query Parameter.Value --output text)
           TD=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --query 'services[0].taskDefinition' --output text)
           aws ecs describe-task-definition --task-definition "$TD" --query taskDefinition > td.json
           jq --arg img "$REPO:${{ github.sha }}" \

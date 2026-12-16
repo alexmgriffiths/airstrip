@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
-import { api, ApiError } from '../../api/client'
-import type { Deployment, ScanFinding } from '../../api/types'
+import { api, failure } from '../../api/client'
+import type { Deployment } from '../../api/types'
 import { BuildLog } from '../../components/BuildLog'
 import { useSession } from '../../components/Session'
 import { Button } from '../../ui/Button/Button'
 import { DeploymentTimeline } from '../../components/DeploymentTimeline'
 import { usePoll } from '../../lib/usePoll'
+import { withSpan } from '../../lib/telemetry'
 import { EmptyState, ErrorNote } from '../../ui/Feedback/Feedback'
 import { SkeletonTable } from '../../ui/Skeleton/Skeleton'
 import { isInProgress } from '../../ui/Status/Status'
@@ -24,16 +25,18 @@ export function Deployments() {
       toast.notify(`Deployment #${d.number} cancelled.`)
       await Promise.all([reload(), reloadApp()])
     } catch (e) {
-      toast.fail(e instanceof ApiError ? e.message : 'Could not cancel that deployment.')
+      toast.fail(failure(e, 'Could not cancel that deployment.'))
     }
   }
 
-  async function allowFinding(d: Deployment, f: ScanFinding, note: string) {
+  async function override(d: Deployment) {
     try {
-      await api.addScanAllow(f.id, note, { appName: app.name, deployment: d.number })
-      toast.notify(`${f.id} is allowed on every app from the next build. Press "Build again" to rebuild #${d.number}.`)
+      const nd = await withSpan('deploy.override', { 'app.name': app.name, 'deployment.number': d.number }, () => api.overrideDeployment(app.name, d.number))
+      toast.notify(`Deploying #${d.number}'s build anyway as deployment #${nd.number}.`)
+      setOpen(nd.number)
+      await Promise.all([reload(), reloadApp()])
     } catch (e) {
-      toast.fail(e instanceof ApiError ? e.message : 'Could not allow that finding.')
+      toast.fail(failure(e, 'Could not deploy that build.'))
     }
   }
 
@@ -52,12 +55,12 @@ export function Deployments() {
 
   async function rollback(n: number) {
     try {
-      const d = await api.rollback(app.name, n)
+      const d = await withSpan('rollback', { 'app.name': app.name, 'deployment.number': n }, () => api.rollback(app.name, n))
       toast.notify(`Rolling back to #${n} as deployment #${d.number}.`)
       setOpen(d.number)
       await Promise.all([reload(), reloadApp()])
     } catch (e) {
-      toast.fail(e instanceof ApiError ? e.message : 'Rollback failed to start.')
+      toast.fail(failure(e, 'Rollback failed to start.'))
     }
   }
 
@@ -95,8 +98,8 @@ export function Deployments() {
           canRollback={(d) => !!d.imageUri && d.number !== liveNumber && !anyBusy && app.status !== 'deleting'}
           onRollback={rollback}
           renderLog={(d) => <BuildLog appName={app.name} deployment={d} />}
-          onAllowFinding={me.role === 'admin' ? allowFinding : undefined}
           onRetry={!anyBusy && app.status !== 'deleting' ? () => deployNow() : undefined}
+          onOverride={me.workspace.role !== 'member' && !anyBusy && app.status !== 'deleting' ? override : undefined}
           onCancel={cancel}
         />
       )}

@@ -3,6 +3,14 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
+.mtiles--4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+/* The tile the runtime owns (CPU, Running now, Bandwidth) sits on the accent tint. */
+.mtile--owned {
+  background: var(--accent-soft);
+  border-color: transparent;
+}
 .mtile {
   display: flex;
   flex-direction: column;
@@ -48,8 +56,14 @@
   font-size: var(--fs-xs);
   color: var(--ink-3);
 }
+@media (max-width: 900px) {
+  .mtiles--4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 @media (max-width: 640px) {
-  .mtiles {
+  .mtiles,
+  .mtiles--4 {
     grid-template-columns: 1fr;
   }
 }

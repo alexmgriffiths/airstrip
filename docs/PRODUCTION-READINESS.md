@@ -1,9 +1,9 @@
 # Production-readiness review
 
-Reviewed 2026-09-02, stack by stack against the code in `infra/` and the
-live account (read-only API calls, profile `fufildSandbox`, `us-east-1`).
-The question was: can this account hold real Fufild data once the
-"not for production data" banner is gone?
+Reviewed 2026-09-02, stack by stack against the code in `infra/` and a
+live account (read-only API calls, `us-east-1`). The question was: can an
+account running this platform hold real data once the "not for production
+data" banner is gone?
 
 Short answer: the platform-level controls are sound (no public IPs but the
 ALB and NAT, TLS 1.3 only, secrets only in SSM, one enumerated task role,
@@ -24,7 +24,7 @@ plane. Nothing is deployed until it is pushed.
 | `edge` | ALB deletion protection; access logs kept 90 days instead of 30 | Every hostname resolves to this one ALB. |
 | `dex` + `control-plane` | The Dex gRPC port was open to the whole VPC CIDR. It is now reachable only from the control plane's security group (the rule is added by the control-plane stack, same pattern as the database SG). | The gRPC API is plaintext and unauthenticated; anything that could reach it could rewrite the OAuth client every gated app signs in through. App tasks share the VPC. |
 | `dex`, `control-plane`, per-app template | `MinimumHealthyPercent` 0 → 100 | A roll no longer stops the only task before the replacement is healthy. Apps stop going dark on every push. |
-| `bastion` | Instance role and developer group explicitly denied `/runway/sandbox/control-plane/*` (GitHub App key, Google client secret, session secret); instance role's Secrets Manager grant narrowed from the whole prefix to the RDS admin secret | A shell on the bastion never needs those. |
+| `bastion` | Instance role and developer group explicitly denied `/{platform}/{stage}/control-plane/*` (GitHub App key, Google client secret, session secret); instance role's Secrets Manager grant narrowed from the whole prefix to the RDS admin secret | A shell on the bastion never needs those. |
 | per-app template | App buckets versioned, old versions expire after 30 days; the task role cannot delete versions | A delete or overwrite from the Storage tab or a buggy app can be undone. The control plane's empty-and-delete now walks versions. |
 | control plane | SQL console statements: text kept 90 days then redacted from `audit_log` (`sqlRedacted: true`), SHA-256 kept forever; sweep every 6 h | Literals in ad-hoc SQL can carry customer data. |
 | wizard | Turning on "Add a Postgres database" turns on "Require sign-in" unless the user had already set it | An app with its own data defaults to gated. Still one click to opt out. |
@@ -45,7 +45,7 @@ plane. Nothing is deployed until it is pushed.
 
 ## Stack by stack
 
-### `runway-sandbox-network`
+### `{platform}-{stage}-network`
 
 Good: 10.50.0.0/16, three AZs, isolated subnets for RDS, S3 gateway
 endpoint, no interface endpoints by measurement. Added flow logs and DNS
@@ -58,18 +58,18 @@ images or reach AWS APIs, and running apps lose outbound access. A second
 NAT is ~$33/mo. Recommendation: accept for now, revisit if an app becomes
 customer-facing.
 
-### `runway-sandbox-platform`
+### `{platform}-{stage}-platform`
 
 Good: Container Insights on, FARGATE and FARGATE_SPOT capacity providers.
 CDK warns that `ContainerInsights` is deprecated in favor of
 `ContainerInsightsV2`; the enhanced tier costs more, leave as is.
 
-### `runway-sandbox-cert`
+### `{platform}-{stage}-cert`
 
 Good: DNS-validated wildcard, retained on delete, auto-renews while the
-Cloudflare CNAME stays. Nothing to do.
+validation CNAME stays at the DNS provider. Nothing to do.
 
-### `runway-sandbox-edge`
+### `{platform}-{stage}-edge`
 
 Good: TLS 1.3 policy, HTTP→HTTPS, malformed headers dropped, desync
 mitigation defensive, access logs on, 404 default so unknown hosts get
@@ -82,7 +82,7 @@ proposed: its SQLi rules would block the Database tab, which POSTs SQL text
 to the control plane. Recommendation: add WAF with the two managed lists plus
 a rate rule in COUNT mode first, then switch to BLOCK after a week of logs.
 
-### `runway-sandbox-data`
+### `{platform}-{stage}-data`
 
 Good: isolated subnets, encrypted at rest, deletion protection, final
 snapshot on delete, admin secret in Secrets Manager, per-app `DATABASE` and
@@ -95,8 +95,8 @@ Open, decision:
   key. Moving to a CMK means snapshot → copy with new key → restore, i.e. a
   new endpoint and a maintenance window. A CMK buys key-policy control and
   the ability to revoke; it does not change the encryption. Recommendation:
-  not worth the migration for a sandbox account; do it if the account ever
-  hosts regulated data.
+  not worth the migration yet; do it if the account ever hosts regulated
+  data.
 - **Admin secret is never rotated** (Secrets Manager rotation is off). The
   control plane reads it at boot. Rotation needs a Lambda and a control-plane
   restart hook. Recommendation: rotate by hand once a year via the console;
@@ -104,38 +104,38 @@ Open, decision:
 - `t4g.micro` with 20 GB autoscaling to 100 GB is fine for now. Performance
   Insights is not offered on this class.
 
-### `runway-sandbox-bastion`
+### `{platform}-{stage}-bastion`
 
 Good: private subnet, no ingress rules, SSM Session Manager only, IMDSv2
 required, ARM AL2023. Narrowed what its role and the developer group can
 read (above).
 
-Open: developers in the `runway-bastion-users-sandbox` group can read every
-app's parameters under `/runway/sandbox/apps/*`, including `DATABASE_URL`.
+Open: developers in the `{platform}-bastion-users-{stage}` group can read every
+app's parameters under `/{platform}/{stage}/apps/*`, including `DATABASE_URL`.
 That is what a DB tunnel needs, and group membership is admin-controlled, so
 it is acceptable; just know that adding someone to that group hands them
 every app's secrets. The group currently has no members.
 
-### `runway-sandbox-oidc`
+### `{platform}-{stage}-oidc`
 
-Good: trust is scoped to `fufild/runway` on `main` or the `sandbox`
+Good: trust is scoped to this repository (`GITHUB_ORG/GITHUB_REPO`) on `main` or the `sandbox`
 environment, one-hour sessions. The role has `AdministratorAccess`, which a
 CDK deployer needs. Nothing to do.
 
-### `runway-sandbox-build`
+### `{platform}-{stage}-build`
 
 Good: Trivy HIGH/CRITICAL fails the build, builds run outside the VPC,
 per-build GitHub token read from SSM (never an env var), 30-minute timeout,
 three concurrent builds, two-week logs, control-plane repo keeps 20 images.
 
-Open, minor: the `runway/control-plane` and `runway/dex` repos are
+Open, minor: the `{platform}/control-plane` and `{platform}/dex` repos are
 tag-mutable because CI pushes `:latest`; app repos are immutable. The
 services pin a commit SHA tag, so `latest` is a convenience only. The
-`runway/dex` repo (created by CI, not CDK) has no lifecycle policy, so it
+`{platform}/dex` repo (created by CI, not CDK) has no lifecycle policy, so it
 grows by one image per deploy. Registry scanning is BASIC; enhanced
 (Inspector) scanning is ~$0.09/image and would give continuous rescans.
 
-### `runway-sandbox-dex`
+### `{platform}-{stage}-dex`
 
 Good: Google connector with `hostedDomains` pinned, client secret generated
 and retained, no static clients, ECS Exec off. Fixed the gRPC exposure and
@@ -144,24 +144,24 @@ the roll gap (above).
 Open: Dex uses in-memory storage, so a task replacement drops its signing
 keys and every gated app's session cookie becomes invalid (users sign in
 again). The 2-minute re-sync recreates the client. Acceptable for a
-one-task broker; a Postgres backend on the shared instance would fix it if
-it becomes a complaint.
+one-task broker; a Postgres backend on the platform's instance would fix it
+if it becomes a complaint.
 
-### `runway-sandbox-control-plane`
+### `{platform}-{stage}-control-plane`
 
 Good: enumerated task role, separate CloudFormation service role that can
-only touch `runway-app-*` resources, `iam:PassRole` conditioned on
+only touch `{platform}-app-*` resources, `iam:PassRole` conditioned on
 CloudFormation, read-only root filesystem, distroless image, ECS Exec off,
 health checks. Fixed the roll gap.
 
 Open: by design this role can read every app's secrets under
-`/runway/sandbox/apps/*` (it writes them and the Database tab uses them). It
+`/{platform}/{stage}/apps/*` (it writes them and the Database tab uses them). It
 is the widest role in the account, and it is what a compromise of the
 control plane would hand over. Nothing to change; it is why the control
 plane is the only thing with AWS credentials and why its dependencies are
 stdlib-only.
 
-### Per-app stacks (`runway-app-*`, synthesized by the control plane)
+### Per-app stacks (`{platform}-app-*`, synthesized by the control plane)
 
 Good: security group admits only the ALB, task role empty unless storage is
 attached, execution role reads only its own SSM prefix, Spot, circuit
@@ -172,7 +172,7 @@ versioning and zero-downtime rolls.
 ~~Open, decision: sign-in is a UI default, not a server rule.~~ Closed on
 2026-09-03: every web app requires sign-in unless an admin makes it public
 (`requireAuth: false` is `403` for members at creation and in Settings,
-`runway.json` cannot turn it off, and each public app is an `app.public`
+`airstrip.json` cannot turn it off, and each public app is an `app.public`
 audit row).
 
 ## Egress evidence
@@ -212,15 +212,15 @@ stacks; each is one command, run once, as an account admin:
 |---|---|---|
 | **Root has no MFA** | The account summary reports `AccountMFAEnabled: 0`. If Control Tower created this account, root has no password until someone requests a reset, which is the usual attack path. | Console only: sign in as root, enable a hardware or virtual MFA. Or confirm the org SCP denies root. |
 | Two IAM users with long-lived admin keys | `terraform` (key from 2025-03-12, last used 2025-03-16, `AdministratorAccess`; a leftover from the earlier sandbox) and `cdk` (created 2026-09-02, Alex's local profile). Neither is used by CI, which is OIDC. | `aws iam list-access-keys --user-name terraform`; if unused, `aws iam delete-access-key` then `aws iam delete-user`. Consider IAM Identity Center for the `cdk` user. |
-| No S3 account-level public access block | Belt and braces over the per-bucket blocks. | `aws s3control put-public-access-block --account-id 416417338600 --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true` |
+| No S3 account-level public access block | Belt and braces over the per-bucket blocks. | `aws s3control put-public-access-block --account-id <account id> --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true` |
 | EBS encryption by default off | Only the bastion has a volume today, but any future instance would be plain. | `aws ec2 enable-ebs-encryption-by-default` |
 | No IAM password policy | Irrelevant while there are no console users; cheap to set. | `aws iam update-account-password-policy --minimum-password-length 14 --require-symbols --require-numbers --require-uppercase-characters --require-lowercase-characters --max-password-age 90 --password-reuse-prevention 24` |
-| No IAM Access Analyzer | Flags any resource policy that grants outside access (buckets, roles, secrets). Free. | `aws accessanalyzer create-analyzer --analyzer-name runway-sandbox --type ACCOUNT` |
+| No IAM Access Analyzer | Flags any resource policy that grants outside access (buckets, roles, secrets). Free. | `aws accessanalyzer create-analyzer --analyzer-name airstrip-sandbox --type ACCOUNT` |
 | No AWS Config recorder, no Security Hub | Config gives resource history and drift for the account (~$2/mo at this size); Security Hub runs the Foundational Best Practices checks on top of it (~$10/mo). Both are normally Control Tower baselines; their absence suggests this account is not enrolled in an OU with those controls. | Enrol the account in Control Tower, or `aws configservice put-configuration-recorder` + `put-delivery-channel` and `aws securityhub enable-security-hub --enable-default-standards`. |
 | ~~No budget or billing alarm~~ | Done in CDK on 2026-09-03: the `billing` stack. Set the `BUDGET_EMAILS` repository variable before the next deploy, then click the SNS confirmation mail. | none |
 | No CloudWatch alarms | Nothing pages when the control plane is down, the ALB throws 5xx, or RDS runs out of storage. The Metrics tab shows it, nobody is told. | Suggested first three: `HealthyHostCount` < 1 on the control plane target group, RDS `FreeStorageSpace` < 2 GB, ALB `HTTPCode_ELB_5XX_Count` > 50 in 5 min. Route to the Slack webhook via SNS + a Chatbot, or email. |
 
-## Before opening Runway to non-engineers (done 2026-09-03)
+## Before opening Airstrip to non-engineers (done 2026-09-03)
 
 - **Plain-English scan failures.** A blocked build says which package, what
   version fixes it, and the command to run (npm, Go, pip, bundler,
@@ -232,12 +232,11 @@ stacks; each is one command, run once, as an account admin:
   build reports the finding instead of stopping. Secrets can never be
   allowed. Every allow and removal is audited.
 - **Sign-in on by default, public is an admin action.** See above.
-- **Repository allowlist policy.** Deny by default; checked at creation and
-  at the start of every deployment, so removing a rule stops the apps behind
-  it visibly (`deploy.blocked`); members ask from the wizard and admins see
-  the request with a one-click Allow. Still Alex's call: which standing
-  rule to add for non-engineers (the recommendation is a naming prefix such
-  as `sandbox-*`, so a new repo named that way deploys without a ticket).
+- **Deployable repositories come from GitHub.** The customer picks them when
+  installing the GitHub App; a repository no installation of the workspace
+  can see is refused at planning and at creation. The per-workspace
+  repository gate that used to sit in front of this was an internal control
+  and was removed.
 
 ## Decisions still open
 
@@ -251,7 +250,7 @@ In priority order; each is a cost or product call rather than a defect.
    web app, public is admin-only.
 6. `audit_log` row retention. Rows are kept forever; only SQL text is
    redacted at 90 days. A 400-day cap would be the usual baseline.
-7. Enhanced ECR scanning, and a lifecycle policy on `runway/dex`.
+7. Enhanced ECR scanning, and a lifecycle policy on `{platform}/dex`.
 8. CMK for RDS (migration needed), and admin-secret rotation.
 
 ## Method
@@ -263,3 +262,14 @@ read with `aws sts / guardduty / cloudtrail / configservice / securityhub /
 accessanalyzer / kms / s3control / ec2 / iam / rds / secretsmanager / ecr /
 elbv2 / wafv2 / cloudformation / budgets / cloudwatch / backup` describe and
 list calls only. Nothing was changed in the account.
+
+## Edge cutover (2026-09-05, not yet deployed)
+
+ADR 0001 is built (`docs/adr/0001-runtime-selection.md` §12). Deploying it
+is a DNS cutover: the `cdn` stack, `alb.{BASE_DOMAIN}` → the ALB, and the
+wildcard CNAME moved from the ALB to the connection group's routing
+endpoint. Custom domains are unserved between the move and their
+certificates issuing through the edge. The ALB security group should then
+be narrowed to CloudFront's origin-facing prefix list (not done in code:
+it needs a context lookup at synth). Four things are unverified until a
+real deploy and are listed at the end of the ADR.

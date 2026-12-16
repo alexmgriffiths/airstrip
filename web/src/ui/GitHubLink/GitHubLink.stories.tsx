@@ -5,7 +5,7 @@ const meta = {
   title: 'Primitives/GitHubLink',
   component: CommitLink,
   parameters: { layout: 'padded' },
-  args: { repo: 'fufild/sandbox-echo', sha: '35d0dee0c6f2a1b9e4d7c3f8a2b1c0d9e8f7a6b5' },
+  args: { repo: 'acme/echo', sha: '35d0dee0c6f2a1b9e4d7c3f8a2b1c0d9e8f7a6b5' },
 } satisfies Meta<typeof CommitLink>
 
 export default meta

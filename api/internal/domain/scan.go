@@ -1,11 +1,6 @@
 package domain
 
-import (
-	"errors"
-	"regexp"
-	"strings"
-	"time"
-)
+import "strings"
 
 // ScanFinding is one thing the security scan reported about an image: a
 // known vulnerability in a package the app ships, or a secret in its files.
@@ -22,44 +17,70 @@ type ScanFinding struct {
 	Severity  string `json:"severity"`  // HIGH or CRITICAL
 	Title     string `json:"title"`
 	URL       string `json:"url"`
-	Line      int    `json:"line"`    // secrets: the line in Path
-	Allowed   bool   `json:"allowed"` // an admin allowed this id, so it was reported but did not block
+	Line      int    `json:"line"` // secrets: the line in Path
 }
 
-// ScanAllow is an admin's decision that one vulnerability id does not block
-// builds, on any app. Secrets can never be allowed.
-type ScanAllow struct {
-	ID      string
-	Note    string
-	AddedBy string
-	AddedAt time.Time
+// ScanClass is one of the two kinds of thing the scan looks for. A
+// workspace sets a policy for each, and a stopped deployment names the one
+// that stopped it.
+type ScanClass string
+
+const (
+	ScanVulnerabilities ScanClass = "vulnerabilities"
+	ScanSecrets         ScanClass = "secrets"
+)
+
+// ClassOf is the class a finding belongs to.
+func ClassOf(f ScanFinding) ScanClass {
+	if f.Kind == "secret" {
+		return ScanSecrets
+	}
+	return ScanVulnerabilities
 }
 
-var scanAllowIDRe = regexp.MustCompile(`^(CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|[A-Za-z0-9][A-Za-z0-9._:-]{2,63})$`)
+// ScanPolicy is what a workspace does with the findings of one class:
+// report them on the deployment, or stop the deployment.
+type ScanPolicy string
 
-// ValidScanAllowID accepts a vulnerability id as scanners print them:
-// CVE-2023-44270, GHSA-hrxh-6v49-42gf, or another vendor's id without spaces.
-func ValidScanAllowID(id string) error {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return errors.New("vulnerability id is empty")
+const (
+	// PolicyWarn reports the findings and lets the deployment go live.
+	PolicyWarn ScanPolicy = "warn"
+	// PolicyBlock stops the deployment.
+	PolicyBlock ScanPolicy = "block"
+)
+
+func (p ScanPolicy) Valid() bool { return p == PolicyWarn || p == PolicyBlock }
+
+// DefaultScanPolicy is what a class does when a workspace has no setting
+// stored: vulnerabilities are reported, secrets stop the deployment.
+func DefaultScanPolicy(c ScanClass) ScanPolicy {
+	if c == ScanSecrets {
+		return PolicyBlock
 	}
-	if !scanAllowIDRe.MatchString(id) {
-		return errors.New("that does not look like a vulnerability id (expected CVE-YYYY-NNNN or GHSA-xxxx-xxxx-xxxx)")
-	}
-	return nil
+	return PolicyWarn
 }
 
-// NormalizeScanAllowID upper-cases CVE ids and lower-cases GHSA ids so the
-// same finding is never allowed twice under two spellings.
-func NormalizeScanAllowID(id string) string {
-	id = strings.TrimSpace(id)
-	up := strings.ToUpper(id)
-	switch {
-	case strings.HasPrefix(up, "CVE-"):
-		return up
-	case strings.HasPrefix(up, "GHSA-"):
-		return strings.ToLower(id)
+// ScanClasses parses the stored comma-separated form. Unknown names are
+// dropped and secrets sort first, so the first entry is the one to name
+// when both classes apply.
+func ScanClasses(s string) []ScanClass {
+	var secrets, vulns []ScanClass
+	for _, part := range strings.Split(s, ",") {
+		switch ScanClass(strings.TrimSpace(part)) {
+		case ScanSecrets:
+			secrets = []ScanClass{ScanSecrets}
+		case ScanVulnerabilities:
+			vulns = []ScanClass{ScanVulnerabilities}
+		}
 	}
-	return id
+	return append(secrets, vulns...)
+}
+
+// JoinScanClasses is the storage form of a set of classes.
+func JoinScanClasses(cs []ScanClass) string {
+	parts := make([]string, 0, len(cs))
+	for _, c := range cs {
+		parts = append(parts, string(c))
+	}
+	return strings.Join(parts, ",")
 }

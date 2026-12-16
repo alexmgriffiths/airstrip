@@ -4,20 +4,26 @@ import (
 	"context"
 	"io/fs"
 	"testing/fstest"
+
+	"airstrip/api/internal/detect"
 )
 
 // filesWorthReading are the only files whose contents are fetched: what
-// detect reads, plus the repo's own Runway settings.
-var filesWorthReading = map[string]bool{
-	"package.json": true,
-	"Procfile":     true,
-	"runway.json":  true,
-}
+// detect reads (the manifest, the Procfile, and the framework config files
+// the runtime decision looks at), plus the repo's own settings file
+// (Client.SettingsFile).
+var filesWorthReading = func() map[string]bool {
+	m := map[string]bool{"package.json": true, "Procfile": true}
+	for _, f := range detect.ConfigFiles() {
+		m[f] = true
+	}
+	return m
+}()
 
-// SnapshotFS builds an in-memory fs.FS of one directory of a repo at a ref:
+// SnapshotFor builds an in-memory fs.FS of one directory of a repo at a ref:
 // every entry's name (so Stat works) plus the contents of the few files
 // detect reads. Two or three API calls, no clone.
-func (c *Client) SnapshotFS(ctx context.Context, installationID int64, fullName, ref, dir string) (fs.FS, error) {
+func (c *Client) SnapshotFor(ctx context.Context, installationID int64, fullName, ref, dir string) (fs.FS, error) {
 	entries, err := c.ListDir(ctx, installationID, fullName, ref, dir)
 	if err != nil {
 		return nil, err
@@ -29,7 +35,7 @@ func (c *Client) SnapshotFS(ctx context.Context, installationID int64, fullName,
 			continue
 		}
 		f := &fstest.MapFile{}
-		if filesWorthReading[e.Name] {
+		if filesWorthReading[e.Name] || (c.SettingsFile != "" && e.Name == c.SettingsFile) {
 			if data, err := c.ReadFile(ctx, installationID, fullName, ref, e.Path); err == nil {
 				f.Data = data
 			}

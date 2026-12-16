@@ -19,7 +19,7 @@ export const Notices: Story = {
       <Notice tone="info">Saving redeploys echo right away so the sign-in change takes effect.</Notice>
       <Notice tone="warn">This app is being deleted. Its address will stop working shortly.</Notice>
       <Notice tone="accent">Not available yet: an admin needs to finish the sign-in setup.</Notice>
-      <ErrorNote actions={<Button size="sm">Retry</Button>}>Could not reach Runway. Check your connection and try again.</ErrorNote>
+      <ErrorNote actions={<Button size="sm">Retry</Button>}>Could not reach Airstrip. Check your connection and try again.</ErrorNote>
     </div>
   ),
 }
@@ -30,7 +30,7 @@ export const Empty: Story = {
   render: () => (
     <EmptyState
       title="No apps yet"
-      body="Connect a GitHub repository and Runway builds it, hosts it, and gives it an address. No AWS, no tickets."
+      body="Connect a GitHub repository and Airstrip builds it, hosts it, and gives it an address. No AWS, no tickets."
       action={{ to: '/new', label: 'Create your first app' }}
     />
   ),

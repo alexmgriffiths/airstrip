@@ -130,16 +130,3 @@
   color: var(--ink-2);
 }
 
-/* A repository no rule allows: not a button, but it can ask an admin. */
-.repo--blocked {
-  cursor: default;
-}
-.repo--blocked .repo__side {
-  gap: 8px;
-  align-items: center;
-}
-.repo__ask {
-  gap: 8px;
-  align-items: center;
-  margin-top: 8px;
-}

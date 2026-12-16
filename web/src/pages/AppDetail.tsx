@@ -1,14 +1,17 @@
 import { useState } from 'react'
 import { Outlet, useNavigate, useOutletContext, useParams } from 'react-router-dom'
-import { api, ApiError } from '../api/client'
+import { api, failure } from '../api/client'
 import type { App, CronJobInput, CronRun } from '../api/types'
 import { AppHeader } from '../components/AppHeader'
 import { useSession } from '../components/Session'
+import { useFlag } from '../lib/features'
 import { usePoll } from '../lib/usePoll'
+import { withSpan } from '../lib/telemetry'
 import { EmptyState, ErrorNote } from '../ui/Feedback/Feedback'
 import { SkeletonAppHeader, SkeletonTable } from '../ui/Skeleton/Skeleton'
 import { isInProgress } from '../ui/Status/Status'
 import { Tabs } from '../ui/Tabs/Tabs'
+import { RuntimeNotice } from '../components/RuntimeNotice'
 import { useToast } from '../ui/Toast/Toast'
 
 export type AppContext = {
@@ -36,6 +39,7 @@ export function AppDetail() {
   const [deploying, setDeploying] = useState(false)
   const [lastStarted, setLastStarted] = useState<number | null>(null)
   const busy = isInProgress(app?.latestDeployment)
+  const jobsFlag = useFlag('scheduled-jobs')
   const { data, error, reload: reloadApp } = usePoll(() => api.app(name), {
     intervalMs: 5_000,
     active: busy,
@@ -54,13 +58,13 @@ export function AppDetail() {
     if (!app) return
     setDeploying(true)
     try {
-      const d = await api.deploy(app.name)
+      const d = await withSpan('deploy now', { 'app.name': app.name }, () => api.deploy(app.name))
       toast.notify(`Deployment #${d.number} started.`)
       setLastStarted(d.number)
       await reloadApp()
       navigate(`/apps/${app.name}/deployments`)
     } catch (e) {
-      toast.fail(e instanceof ApiError ? e.message : 'Could not start a deployment.')
+      toast.fail(failure(e, 'Could not start a deployment.'))
     } finally {
       setDeploying(false)
     }
@@ -108,7 +112,7 @@ export function AppDetail() {
                   toast.notify('Started a run. Its output shows up under Runs in a few seconds.')
                   await runsPoll.reload()
                 } catch (e) {
-                  toast.fail(e instanceof ApiError ? e.message : 'Could not start a run.')
+                  toast.fail(failure(e, 'Could not start a run.'))
                 } finally {
                   setRunningNow(false)
                 }
@@ -125,6 +129,19 @@ export function AppDetail() {
             : undefined
         }
       />
+      {app.runtimeNotice && (
+        <RuntimeNotice
+          app={app}
+          onDismiss={async () => {
+            try {
+              await api.dismissRuntimeNotice(app.name)
+              await reloadApp()
+            } catch (e) {
+              toast.fail(failure(e, 'Could not dismiss the notice.'))
+            }
+          }}
+        />
+      )}
       <Tabs
         bleed
         ariaLabel="App sections"
@@ -133,9 +150,9 @@ export function AppDetail() {
           { to: `${base}/deployments`, label: 'Deployments' },
           { to: `${base}/logs`, label: 'Logs' },
           // A job app is the job: its runs get a tab, and Metrics (built on the ALB) does not apply.
-          ...(isJob ? [{ to: `${base}/runs`, label: 'Runs' }] : [{ to: `${base}/jobs`, label: 'Jobs' }, { to: `${base}/metrics`, label: 'Metrics' }]),
-          // Egress is moderation evidence for admins; owners never see it.
-          ...(me.role === 'admin' ? [{ to: `${base}/egress`, label: 'Egress' }] : []),
+          ...(isJob ? [{ to: `${base}/runs`, label: 'Runs' }] : [...(jobsFlag ? [{ to: `${base}/jobs`, label: 'Jobs' }] : []), { to: `${base}/metrics`, label: 'Metrics' }]),
+          // Egress is moderation evidence for the platform team; owners never see it.
+          ...(me.operator ? [{ to: `${base}/egress`, label: 'Egress' }] : []),
           // Database and Storage exist only while the add-on is attached.
           ...(app.hasDatabase ? [{ to: `${base}/database`, label: 'Database' }] : []),
           ...(app.hasStorage ? [{ to: `${base}/storage`, label: 'Storage' }] : []),

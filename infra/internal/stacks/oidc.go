@@ -1,9 +1,9 @@
 package stacks
 
 import (
-	"runway/infra/internal/config"
-	iconst "runway/infra/internal/constructs"
-	"runway/infra/internal/outputs"
+	"airstrip/infra/internal/config"
+	iconst "airstrip/infra/internal/constructs"
+	"airstrip/infra/internal/outputs"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsiam"
@@ -15,7 +15,7 @@ type OidcStackProps struct {
 	awscdk.StackProps
 	Core         config.CoreConfig
 	GitHubOrg    string
-	GitHubRepo   string // the repo that holds this platform, e.g. "runway"
+	GitHubRepo   string // the repo that holds this platform, e.g. "airstrip"
 	GitHubBranch string
 }
 
@@ -25,11 +25,11 @@ type OidcStack struct {
 }
 
 // NewOidcStack lets this repository's GitHub Actions deploy the platform
-// itself (core CDK stacks + the control plane image). Mirrors infra-core's
-// oidc stack, including the immutable-subject workaround. An account can hold
-// only one GitHub OIDC provider, which is fine: the sandbox account is new.
+// itself (core CDK stacks + the control plane image), including the
+// immutable-subject workaround. An account can hold only one GitHub OIDC
+// provider, which is fine for an account dedicated to the platform.
 //
-// This role is for the platform's own CI only. Apps deployed through Runway
+// This role is for the platform's own CI only. Apps deployed through the platform
 // never get AWS credentials of any kind.
 func NewOidcStack(scope constructs.Construct, id string, props *OidcStackProps) *OidcStack {
 	stack := awscdk.NewStack(scope, jsii.String(id), &props.StackProps)
@@ -71,7 +71,7 @@ func NewOidcStack(scope constructs.Construct, id string, props *OidcStackProps) 
 	})
 
 	// The platform's CI deploys every core stack, so it needs broad rights.
-	// Same trade-off infra-core makes; acceptable in a dedicated account.
+	// Acceptable in an account dedicated to the platform.
 	role.AddManagedPolicy(awsiam.ManagedPolicy_FromAwsManagedPolicyName(jsii.String("AdministratorAccess")))
 
 	ssm := outputs.NewCoreSSM(props.Core)

@@ -1,7 +1,7 @@
 # Rendered by entrypoint.sh from environment variables at container start.
 issuer: ${DEX_ISSUER}
 
-# In-memory storage: the control plane recreates the one "runway-apps" client
+# In-memory storage: the control plane recreates the one "{platform}-apps" client
 # over the gRPC API on every boot, so no external database is needed. A Dex
 # restart drops clients and signing keys until the next control-plane sync.
 storage:
@@ -17,7 +17,7 @@ grpc:
 oauth2:
   skipApprovalScreen: true
 
-# The one "runway-apps" client is created and kept in sync by the control
+# The one "{platform}-apps" client is created and kept in sync by the control
 # plane over the gRPC API above, so there are no static clients here.
 staticClients: []
 
@@ -29,5 +29,4 @@ connectors:
     clientID: ${DEX_GOOGLE_ID}
     clientSecret: ${DEX_GOOGLE_SECRET}
     redirectURI: ${DEX_GOOGLE_REDIRECT}
-    hostedDomains:
-    - ${DEX_ALLOWED_DOMAIN}
+${DEX_HOSTED_DOMAINS}

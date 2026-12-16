@@ -1,7 +1,7 @@
 // Package scan reads the security scan's verdict back out of a build log and
 // explains it in plain words: what was found, in which package, and what the
-// person who pushed can do about it. The buildspec writes one RUNWAY_FINDING
-// line per finding and one RUNWAY_SCAN line with the totals; nothing else in
+// person who pushed can do about it. The buildspec writes one SCAN_FINDING
+// line per finding and one SCAN_VERDICT line with the totals; nothing else in
 // the log is looked at.
 package scan
 
@@ -11,22 +11,54 @@ import (
 	"sort"
 	"strings"
 
-	"runway/api/internal/domain"
+	"airstrip/api/internal/domain"
 )
 
 const (
-	FindingPrefix = "RUNWAY_FINDING "
-	VerdictPrefix = "RUNWAY_SCAN "
+	FindingPrefix = "SCAN_FINDING "
+	VerdictPrefix = "SCAN_VERDICT "
 	// LogFilter is the CloudWatch filter pattern that returns only those lines.
-	LogFilter = `?"RUNWAY_FINDING " ?"RUNWAY_SCAN "`
+	LogFilter = `?"SCAN_FINDING " ?"SCAN_VERDICT "`
 	maxStored = 200
 )
 
-// Verdict is the totals line.
+// Verdict is the totals line. Vulnerabilities and Secrets count the
+// findings of each class; Blocking names the classes whose workspace policy
+// was "block" and which therefore stopped the build. Blocked is only
+// written by builds from before per-workspace policies, and is read so
+// their deployments still explain themselves.
 type Verdict struct {
-	Total   int `json:"total"`
-	Blocked int `json:"blocked"`
-	Allowed int `json:"allowed"`
+	Total           int                `json:"total"`
+	Blocked         int                `json:"blocked"`
+	Vulnerabilities int                `json:"vulnerabilities"`
+	Secrets         int                `json:"secrets"`
+	Blocking        []domain.ScanClass `json:"blocking"`
+}
+
+// BlockedClasses is which classes stopped the build, secrets first. A
+// verdict from a build that started before per-workspace policies carries
+// no "blocking" key; that gate stopped on anything it found, so the classes
+// are taken from the findings themselves.
+func BlockedClasses(findings []domain.ScanFinding, v *Verdict) []domain.ScanClass {
+	if v == nil {
+		return nil
+	}
+	if v.Blocking != nil {
+		return domain.ScanClasses(domain.JoinScanClasses(v.Blocking))
+	}
+	if v.Blocked == 0 {
+		return nil
+	}
+	var seen string
+	for _, f := range findings {
+		seen += string(domain.ClassOf(f)) + ","
+	}
+	if classes := domain.ScanClasses(seen); len(classes) > 0 {
+		return classes
+	}
+	// Nothing could be read back, but something stopped the build: name the
+	// class that stops one everywhere by default.
+	return []domain.ScanClass{domain.ScanSecrets}
 }
 
 // Parse pulls findings and the verdict out of log lines. The verdict is nil
@@ -53,10 +85,7 @@ func Parse(lines []string) ([]domain.ScanFinding, *Verdict) {
 		}
 	}
 	sort.SliceStable(findings, func(i, j int) bool {
-		// Blocking first, then critical before high, then by package.
-		if findings[i].Allowed != findings[j].Allowed {
-			return !findings[i].Allowed
-		}
+		// Critical before high, then by package.
 		if findings[i].Severity != findings[j].Severity {
 			return findings[i].Severity == "CRITICAL"
 		}
@@ -65,33 +94,36 @@ func Parse(lines []string) ([]domain.ScanFinding, *Verdict) {
 	return findings, verdict
 }
 
-// AllowEnv renders the admin allow list the way the buildspec expects it:
-// ids separated by spaces.
-func AllowEnv(rules []domain.ScanAllow) string {
-	ids := make([]string, 0, len(rules))
-	for _, r := range rules {
-		ids = append(ids, r.ID)
-	}
-	return strings.Join(ids, " ")
-}
-
 // Summary is the one-line reason shown on the deployment and in Slack.
-// blocked is what the gate decided; it can be false with findings present
-// when every one of them was allowed.
-func Summary(findings []domain.ScanFinding, blocked bool) string {
-	var block, allowed []domain.ScanFinding
+// blocked names the classes whose workspace policy stopped the build; it is
+// empty when nothing stopped it, which still leaves findings to report when
+// the workspace only warns about them.
+func Summary(findings []domain.ScanFinding, blocked []domain.ScanClass) string {
+	blocking := map[domain.ScanClass]bool{}
+	for _, c := range blocked {
+		blocking[c] = true
+	}
+	var block, warned []domain.ScanFinding
 	for _, f := range findings {
-		if f.Allowed {
-			allowed = append(allowed, f)
-		} else {
+		if blocking[domain.ClassOf(f)] {
 			block = append(block, f)
+		} else {
+			warned = append(warned, f)
 		}
 	}
-	if !blocked {
-		if len(allowed) == 0 {
+	warnedNote := ""
+	if len(warned) > 0 {
+		was := "is"
+		if len(warned) > 1 {
+			was = "are"
+		}
+		warnedNote = fmt.Sprintf(" %s %s reported below without stopping the deployment, which is what this workspace's scan policy asks for.", countOf(len(warned), "finding"), was)
+	}
+	if len(blocked) == 0 {
+		if len(warned) == 0 {
 			return ""
 		}
-		return fmt.Sprintf("Security scan passed. %s allowed by an admin and reported below.", countOf(len(allowed), "finding"))
+		return strings.TrimSpace("Security scan passed." + warnedNote)
 	}
 	if len(block) == 0 {
 		return "The build stopped at the security scan or the image push, and no findings could be read back (builds from before findings were recorded, or a push failure). The Build log panel below has the scan table and the push output."
@@ -121,9 +153,8 @@ func Summary(findings []domain.ScanFinding, blocked bool) string {
 	if deps > 0 || os > 0 {
 		s += " Each one below says what to update."
 	}
-	if len(allowed) > 0 {
-		s += fmt.Sprintf(" (%s allowed by an admin and not counted.)", countOf(len(allowed), "other finding"))
-	}
+	s += warnedNote
+	s += " A workspace admin can deploy this commit anyway from the deployment."
 	return s
 }
 
@@ -139,12 +170,9 @@ func Advice(f domain.ScanFinding) string {
 	}
 	fix := pickFix(f.Installed, f.Fixed)
 	pkg := f.Package
-	if f.Allowed {
-		return fmt.Sprintf("Allowed by an admin, so it did not block this build. The fix is still to update %s to %s.", pkg, orLater(fix))
-	}
 	switch {
 	case f.Class == "os-pkgs":
-		return fmt.Sprintf("%s is a system package in the base image, not part of your code. Deploying again usually picks up a newer base image with the fix; if it keeps failing, an admin can allow %s while the base image catches up.", pkg, f.ID)
+		return fmt.Sprintf("%s is a system package in the base image, not part of your code. Deploying again usually picks up a newer base image with the fix; until it does, a workspace admin can deploy this commit anyway from the deployment.", pkg)
 	case f.Type == "node-pkg" || strings.HasSuffix(f.Path, "package-lock.json") || strings.HasSuffix(f.Path, "package.json") || strings.HasSuffix(f.Path, "yarn.lock") || strings.HasSuffix(f.Path, "pnpm-lock.yaml"):
 		if fix == "" {
 			return fmt.Sprintf("Update %s to a version without this problem. If it is not in your package.json directly, another package brought it in.", pkg)

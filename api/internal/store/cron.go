@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"runway/api/internal/domain"
+	"airstrip/api/internal/domain"
 )
 
 const cronJobCols = `id, app_id, name, schedule, schedule_expr, schedule_text, command, timeout_minutes, enabled, created_by, created_at, updated_at`

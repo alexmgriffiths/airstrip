@@ -1,0 +1,33 @@
+{
+  "note": "Planning assumptions, not an AWS bill or a profitability guarantee. Replace shared costs and workload mix with measured account data. No free-tier credits assumed.",
+  "minimum_usd": 20,
+  "shared_infrastructure_usd": 300,
+  "control_plane_usd": 100,
+  "payment_fraction": 0.035,
+  "payment_fixed_usd": 0.30,
+  "unattributed_and_overshoot_reserve_usd": 3,
+  "provider": {
+    "vcpu_second_usd": 0.000011244,
+    "memory_gb_second_usd": 0.000001235,
+    "spot_fraction_of_on_demand": 0.5,
+    "lambda_gb_second_usd": 0.0000166667,
+    "lambda_request_usd": 0.0000002,
+    "build_minute_usd": 0.01,
+    "transfer_gb_usd": 0.12,
+    "storage_gb_month_usd": 0.03
+  },
+  "workspace": {
+    "compute_charge_usd": 7,
+    "vcpu": 0.25,
+    "memory_gb": 0.5,
+    "task_hours": 730,
+    "replacement_overlap_hours": 12.5,
+    "spot": true,
+    "lambda_requests": 100000,
+    "lambda_gb_seconds": 20000,
+    "build_minutes": 30,
+    "transfer_gb": 10,
+    "storage_gb_months": 1
+  },
+  "customer_counts": [25, 50, 100]
+}

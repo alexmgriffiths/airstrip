@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { api, ApiError } from '../../api/client'
+import { api, ApiError, failure } from '../../api/client'
 import type { StorageListing, StorageObject } from '../../api/types'
 import { ObjectBrowser, type Upload } from '../../components/storage/ObjectBrowser'
 import { useToast } from '../../ui/Toast/Toast'
@@ -69,7 +69,7 @@ export function Storage() {
           if (!cancelled) setPreviewUrl(p.url)
         }
       } catch (e) {
-        if (!cancelled) toast.fail(e instanceof ApiError ? e.message : 'Could not read the object.')
+        if (!cancelled) toast.fail(failure(e, 'Could not read the object.'))
       } finally {
         if (!cancelled) setDetailLoading(false)
       }
@@ -79,7 +79,7 @@ export function Storage() {
     }
   }, [app.name, selectedKey, toast])
 
-  const fail = (e: unknown, fallback: string) => toast.fail(e instanceof ApiError ? e.message : fallback)
+  const fail = (e: unknown, fallback: string) => toast.fail(failure(e, fallback))
 
   function navigate(p: string) {
     setParams(p ? { prefix: p } : {})

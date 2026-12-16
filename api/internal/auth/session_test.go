@@ -9,25 +9,36 @@ import (
 func TestSessionRoundTrip(t *testing.T) {
 	s := NewSessions("0123456789abcdef0123456789abcdef", false)
 	rec := httptest.NewRecorder()
-	s.Issue(rec, "user-1")
+	s.Issue(rec, Session{UserID: "user-1", WorkspaceID: "ws-1"})
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	for _, c := range rec.Result().Cookies() {
 		req.AddCookie(c)
 	}
-	id, err := s.UserID(req)
-	if err != nil || id != "user-1" {
-		t.Fatalf("got %q, %v", id, err)
+	sess, err := s.Read(req)
+	if err != nil || sess.UserID != "user-1" || sess.WorkspaceID != "ws-1" {
+		t.Fatalf("got %+v, %v", sess, err)
+	}
+
+	// A session with no workspace yet round-trips too.
+	rec2 := httptest.NewRecorder()
+	s.Issue(rec2, Session{UserID: "user-2"})
+	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	for _, c := range rec2.Result().Cookies() {
+		req2.AddCookie(c)
+	}
+	if sess, err := s.Read(req2); err != nil || sess.UserID != "user-2" || sess.WorkspaceID != "" {
+		t.Fatalf("no-workspace session: %+v %v", sess, err)
 	}
 
 	// Tampered cookie must fail.
 	other := NewSessions("another-secret-another-secret-xx", false)
-	if _, err := other.UserID(req); err == nil {
+	if _, err := other.Read(req); err == nil {
 		t.Fatal("cookie signed with a different secret was accepted")
 	}
 
 	// No cookie must fail.
-	if _, err := s.UserID(httptest.NewRequest(http.MethodGet, "/", nil)); err == nil {
+	if _, err := s.Read(httptest.NewRequest(http.MethodGet, "/", nil)); err == nil {
 		t.Fatal("missing cookie accepted")
 	}
 }
@@ -67,21 +78,22 @@ func TestSafeNext(t *testing.T) {
 	}
 }
 
-func TestAllowedDomain(t *testing.T) {
-	g := &Google{domain: "fufild.com"}
-	ok := userInfo{Email: "a@fufild.com", EmailVerified: true, HostedDomain: "fufild.com"}
-	if err := g.allowed(ok); err != nil {
-		t.Fatal(err)
+func TestPrimaryVerifiedEmail(t *testing.T) {
+	got, ok := PrimaryVerifiedEmail([]ghEmail{
+		{Email: "Old@Example.com", Verified: true},
+		{Email: "Me@Example.com", Primary: true, Verified: true},
+	})
+	if !ok || got != "me@example.com" {
+		t.Fatalf("primary: %q %v", got, ok)
 	}
-	bad := []userInfo{
-		{Email: "a@gmail.com", EmailVerified: true, HostedDomain: ""},
-		{Email: "a@fufild.com", EmailVerified: false, HostedDomain: "fufild.com"},
-		{Email: "a@fufild.com.evil.com", EmailVerified: true, HostedDomain: "fufild.com.evil.com"},
-		{Email: "a@fufild.com", EmailVerified: true, HostedDomain: ""}, // consumer account with a matching alias
+	got, ok = PrimaryVerifiedEmail([]ghEmail{
+		{Email: "unverified@example.com", Primary: true},
+		{Email: "second@example.com", Verified: true},
+	})
+	if !ok || got != "second@example.com" {
+		t.Fatalf("fallback: %q %v", got, ok)
 	}
-	for _, b := range bad {
-		if err := g.allowed(b); err == nil {
-			t.Errorf("%+v should be rejected", b)
-		}
+	if _, ok := PrimaryVerifiedEmail([]ghEmail{{Email: "x@example.com", Primary: true}}); ok {
+		t.Fatal("an unverified address must not be used")
 	}
 }

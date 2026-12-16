@@ -1,0 +1,33 @@
+# Seed for the local Flipt server (docker-compose.yml, service flipt-seed):
+# every key from the registry in api/internal/features/features.go, in
+# Flipt's declarative import format. Imported once with --skip-existing, so
+# toggles made in the UI (http://localhost:8081) survive a restart;
+# `make dev-reset` drops the volume and re-seeds from here.
+version: "1.4"
+namespace: default
+flags:
+  - key: app-sign-in-gating
+    name: App sign-in gating
+    type: BOOLEAN_FLAG_TYPE
+    description: Put web apps behind sign-in (ALB authenticate-oidc via Dex).
+    enabled: false
+  - key: custom-domains
+    name: Custom domains
+    type: BOOLEAN_FLAG_TYPE
+    description: Custom domains on apps.
+    enabled: true
+  - key: reliable-tier
+    name: Reliable tier
+    type: BOOLEAN_FLAG_TYPE
+    description: The reliable (on-demand) tier.
+    enabled: true
+  - key: workspace-invites
+    name: Workspace invites
+    type: BOOLEAN_FLAG_TYPE
+    description: Inviting people to a workspace.
+    enabled: true
+  - key: scheduled-jobs
+    name: Scheduled jobs
+    type: BOOLEAN_FLAG_TYPE
+    description: Scheduled job apps.
+    enabled: true

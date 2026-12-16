@@ -1,0 +1,40 @@
+.welcome {
+  max-width: 720px;
+  margin: 0 auto;
+  width: 100%;
+}
+.welcome__steps {
+  margin-bottom: 24px;
+}
+.welcome__hero {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 20px;
+}
+.welcome__hero h1 {
+  font-size: var(--fs-xl, 24px);
+}
+.welcome__card .card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.welcome__done {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ok);
+  font-weight: 600;
+}
+.welcome__done::before {
+  content: '✓';
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--ok);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+}

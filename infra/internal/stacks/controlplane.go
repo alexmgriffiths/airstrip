@@ -1,9 +1,10 @@
 package stacks
 
 import (
-	"runway/infra/internal/config"
-	iconst "runway/infra/internal/constructs"
-	"runway/infra/internal/outputs"
+	"airstrip/infra/internal/config"
+	iconst "airstrip/infra/internal/constructs"
+	"airstrip/infra/internal/outputs"
+	"fmt"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
@@ -13,6 +14,7 @@ import (
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsiam"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awslogs"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awssecretsmanager"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awssqs"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsssm"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
@@ -23,6 +25,7 @@ type ControlPlaneStackProps struct {
 	Core               config.CoreConfig
 	Vpc                awsec2.IVpc
 	Cluster            awsecs.ICluster
+	JobUsageQueue      awssqs.IQueue
 	HttpsListener      awselasticloadbalancingv2.ApplicationListener
 	AlbSecurityGrp     awsec2.ISecurityGroup
 	DbSecurityGroupId  string
@@ -32,8 +35,7 @@ type ControlPlaneStackProps struct {
 	BuildProject       string
 	BuildLogGroup      string
 	ImageTag           string
-	GitHubOrg          string
-	AllowedEmailDom    string
+	OperatorLogins     string // comma-separated GitHub logins that become operators on sign-in
 	DexIssuer          string
 	DexClientID        string
 	DexClientSecretArn string
@@ -44,9 +46,27 @@ type ControlPlaneStackProps struct {
 	DexSecurityGroupId string
 	// Egress evidence (network stack): the control plane runs Logs Insights
 	// queries over these for the per-app Egress tab.
+	// PoolerHost and PoolerPort: where app DATABASE_URLs point (the PgBouncer service).
+	PoolerHost   string
+	PoolerPort   int
 	FlowLogGroup string
 	DnsLogGroup  string
 	VpcCidr      string
+	// BillingEnv carries PRICE_* and BILLING_MINIMUM_USD from the deploy
+	// environment to the control plane; only the names in billingEnvNames
+	// are passed, and only when set.
+	BillingEnv map[string]string
+	// TelemetryHost is the self-hosted backend's in-VPC name (the telemetry
+	// stack): the control plane issues its login and metadata database at
+	// boot and exports to it. Empty with a hosted backend or none.
+	TelemetryHost string
+	// OtelEndpoint is the OTLP/HTTP base URL (OTEL_ENDPOINT in the deploy
+	// environment) the control plane exports traces, metrics and logs to;
+	// empty keeps telemetry off. The ingestion headers are a SecureString.
+	OtelEndpoint string
+	// Cdn is the edge (docs/adr/0001): what the control plane needs to make
+	// tenants, write edge entries, publish files and swap function code.
+	Cdn *CdnStack
 }
 
 const dexGRPCPortForControlPlane = 5557
@@ -57,19 +77,43 @@ type ControlPlaneStack struct {
 }
 
 // controlPlaneSecrets are read from SSM SecureString parameters under
-// /runway/{stage}/control-plane/. scripts/bootstrap-params.sh creates them
-// as placeholders; an admin fills them in. ECS injects them at task start.
+// /{platform}/{stage}/control-plane/. scripts/bootstrap-params.sh creates them
+// as placeholders; /setup/github fills the GitHub ones in. ECS injects them
+// at task start.
 var controlPlaneSecrets = []string{
 	"GITHUB_APP_ID",
 	"GITHUB_APP_PRIVATE_KEY",
 	"GITHUB_WEBHOOK_SECRET",
-	"GOOGLE_CLIENT_ID",
-	"GOOGLE_CLIENT_SECRET",
+	"GITHUB_CLIENT_ID",
+	"GITHUB_CLIENT_SECRET",
 	"SESSION_SECRET",
+	// Billing (the payment gate). Placeholders until an operator sets them
+	// with bootstrap-params.sh; the control plane treats a placeholder as
+	// unset and keeps the gate off.
+	"STRIPE_SECRET_KEY",
+	"STRIPE_PUBLISHABLE_KEY",
+	"STRIPE_WEBHOOK_SECRET",
+	// Feature flags: a JSON object of flag → bool overriding the registry's
+	// defaults (api/internal/features). bootstrap-params.sh creates it as
+	// "{}"; the control plane re-reads it every minute, so a flip needs no
+	// restart or deploy.
+	"FEATURE_FLAGS",
+	// Telemetry: the OTLP request headers (SigNoz cloud's ingestion key).
+	// A placeholder means none.
+	"OTEL_EXPORTER_OTLP_HEADERS",
 }
 
-// NewControlPlaneStack deploys the Runway control plane as the first tenant of
-// the platform, at runway.{BaseDomain}, listener rule priority 1.
+// billingEnvNames are the optional price settings passed through to the
+// control plane when set in the deploy environment (defaults live in the
+// control plane's config package).
+var billingEnvNames = []string{
+	"PRICE_STANDARD_256_USD", "PRICE_STANDARD_512_USD", "PRICE_STANDARD_1024_USD",
+	"PRICE_RELIABLE_256_USD", "PRICE_RELIABLE_512_USD", "PRICE_RELIABLE_1024_USD",
+	"PRICE_RELIABLE_SERVERLESS_USD", "BILLING_MINIMUM_USD", "BILLING_COLLECTION_ENABLED", "BILLING_COLLECTION_START", "BILLING_USAGE_RATES_JSON",
+}
+
+// NewControlPlaneStack deploys the control plane as the first tenant of
+// the platform, at {platform}.{BaseDomain}, listener rule priority 1.
 //
 // It is the only workload in the account with meaningful AWS permissions, so
 // those permissions are enumerated below rather than wildcarded, and the
@@ -121,6 +165,9 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 		Description: jsii.String(core.AppName + " control plane"),
 	})
 	attachControlPlanePolicies(stack, taskRole, appStackRole, core, props)
+	if props.JobUsageQueue != nil {
+		props.JobUsageQueue.GrantConsumeMessages(taskRole)
+	}
 
 	// --- task definition -----------------------------------------------------
 	taskDef := awsecs.NewFargateTaskDefinition(stack, jsii.String("TaskDef"), &awsecs.FargateTaskDefinitionProps{
@@ -147,38 +194,75 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 	}
 
 	env := map[string]*string{
-		"PORT":                  jsii.String("8080"),
-		"STAGE":                 jsii.String(core.Stage),
-		"PLATFORM_NAME":         jsii.String(core.AppName),
-		"BASE_DOMAIN":           jsii.String(core.BaseDomain),
-		"PUBLIC_URL":            jsii.String("https://" + hostname),
-		"AWS_REGION":            jsii.String(*stack.Region()),
-		"GITHUB_ORG":            jsii.String(props.GitHubOrg),
-		"ALLOWED_EMAIL_DOMAIN":  jsii.String(props.AllowedEmailDom),
-		"CODEBUILD_PROJECT":     jsii.String(props.BuildProject),
-		"BUILD_LOG_GROUP":       jsii.String(props.BuildLogGroup),
-		"ECR_REGISTRY":          jsii.String(*stack.Account() + ".dkr.ecr." + *stack.Region() + ".amazonaws.com"),
-		"DB_SECRET_ARN":         jsii.String(props.DbSecretArn),
-		"DB_HOST":               jsii.String(props.DbHost),
-		"DB_PORT":               jsii.String(props.DbPort),
-		"DB_NAME":               jsii.String(core.AppName),
-		"ECS_CLUSTER":           jsii.String(*props.Cluster.ClusterName()),
-		"VPC_ID":                jsii.String(*props.Vpc.VpcId()),
-		"PRIVATE_SUBNET_IDS":    jsii.String(joinSubnetIds(props.Vpc.PrivateSubnets())),
-		"ALB_LISTENER_ARN":      jsii.String(*props.HttpsListener.ListenerArn()),
-		"ALB_SG_ID":             jsii.String(*props.AlbSecurityGrp.SecurityGroupId()),
-		"DB_SG_ID":              jsii.String(props.DbSecurityGroupId),
-		"APP_STACK_ROLE_ARN":    jsii.String(*appStackRole.RoleArn()),
-		"SSM_APPS_ROOT":         jsii.String(ssm.AppsRoot()),
-		"SSM_BUILD_TOKENS":      jsii.String(ssm.BuildTokenPrefix()),
-		"STATIC_DIR":            jsii.String("/app/web"),
-		"DEX_ISSUER":            jsii.String(props.DexIssuer),
-		"DEX_CLIENT_ID":         jsii.String(props.DexClientID),
-		"DEX_CLIENT_SECRET_ARN": jsii.String(props.DexClientSecretArn),
-		"DEX_GRPC_ENDPOINT":     jsii.String(props.DexGRPCEndpoint),
-		"FLOW_LOG_GROUP":        jsii.String(props.FlowLogGroup),
-		"DNS_LOG_GROUP":         jsii.String(props.DnsLogGroup),
-		"VPC_CIDR":              jsii.String(props.VpcCidr),
+		"PORT":                   jsii.String("8080"),
+		"STAGE":                  jsii.String(core.Stage),
+		"PLATFORM_NAME":          jsii.String(core.AppName),
+		"PRODUCT_NAME":           jsii.String(core.ProductName),
+		"BASE_DOMAIN":            jsii.String(core.BaseDomain),
+		"PUBLIC_URL":             jsii.String("https://" + hostname),
+		"AWS_REGION":             jsii.String(*stack.Region()),
+		"OPERATOR_GITHUB_LOGINS": jsii.String(props.OperatorLogins),
+		"CODEBUILD_PROJECT":      jsii.String(props.BuildProject),
+		"BUILD_LOG_GROUP":        jsii.String(props.BuildLogGroup),
+		"ECR_REGISTRY":           jsii.String(*stack.Account() + ".dkr.ecr." + *stack.Region() + ".amazonaws.com"),
+		"DB_SECRET_ARN":          jsii.String(props.DbSecretArn),
+		"DB_HOST":                jsii.String(props.DbHost),
+		"DB_PORT":                jsii.String(props.DbPort),
+		"DB_NAME":                jsii.String(core.AppName),
+		"ECS_CLUSTER":            jsii.String(*props.Cluster.ClusterName()),
+		"ECS_CLUSTER_ARN":        props.Cluster.ClusterArn(),
+		"VPC_ID":                 jsii.String(*props.Vpc.VpcId()),
+		"PRIVATE_SUBNET_IDS":     jsii.String(joinSubnetIds(props.Vpc.PrivateSubnets())),
+		"ALB_LISTENER_ARN":       jsii.String(*props.HttpsListener.ListenerArn()),
+		"ALB_SG_ID":              jsii.String(*props.AlbSecurityGrp.SecurityGroupId()),
+		"DB_SG_ID":               jsii.String(props.DbSecurityGroupId),
+		"APP_STACK_ROLE_ARN":     jsii.String(*appStackRole.RoleArn()),
+		"SSM_APPS_ROOT":          jsii.String(ssm.AppsRoot()),
+		"SSM_WORKSPACES_ROOT":    jsii.String(ssm.WorkspacesRoot()),
+		"SSM_BUILD_TOKENS":       jsii.String(ssm.BuildTokenPrefix()),
+		"STATIC_DIR":             jsii.String("/app/web"),
+		"FLOW_LOG_GROUP":         jsii.String(props.FlowLogGroup),
+		"DNS_LOG_GROUP":          jsii.String(props.DnsLogGroup),
+		"VPC_CIDR":               jsii.String(props.VpcCidr),
+		"POOLER_HOST":            jsii.String(props.PoolerHost),
+		"POOLER_PORT":            jsii.String(fmt.Sprintf("%d", props.PoolerPort)),
+		"SSM_POOLER_ROOT":        jsii.String(ssm.PoolerRoot()),
+		// service.version in telemetry.
+		"IMAGE_TAG": jsii.String(props.ImageTag),
+	}
+	if props.OtelEndpoint != "" {
+		env["OTEL_EXPORTER_OTLP_ENDPOINT"] = jsii.String(props.OtelEndpoint)
+	}
+	if props.TelemetryHost != "" {
+		env["TELEMETRY_HOST"] = jsii.String(props.TelemetryHost)
+		env["SSM_TELEMETRY_ROOT"] = jsii.String(ssm.TelemetryRoot())
+	}
+	if props.JobUsageQueue != nil {
+		env["JOB_USAGE_QUEUE_URL"] = props.JobUsageQueue.QueueUrl()
+	}
+	if props.Cdn != nil {
+		env["CDN_SITES_BUCKET"] = props.Cdn.SitesBucket.BucketName()
+		env["CDN_KVS_ARN"] = jsii.String(props.Cdn.KeyValueStoreArn)
+		env["CDN_CONNECTION_GROUP_ID"] = jsii.String(props.Cdn.ConnectionGroupID)
+		env["CDN_DISTRIBUTION_STATIC"] = jsii.String(props.Cdn.StaticDistributionID)
+		env["CDN_DISTRIBUTION_SERVERLESS"] = jsii.String(props.Cdn.ServerlessDistributionID)
+		env["CDN_DISTRIBUTION_CONTAINER"] = jsii.String(props.Cdn.ContainerDistributionID)
+		env["CDN_CERT_ARN"] = jsii.String(core.CertArn)
+		env["CDN_LOG_GROUP"] = jsii.String(props.Cdn.LogGroupName)
+		env["CDN_ORIGIN_SECRET_ARN"] = jsii.String(props.Cdn.OriginSecretArn)
+	}
+	// Dex is optional (DEX_ENABLED in cmd/infra): without the stack the
+	// control plane gets no DEX_* wiring and app sign-in stays unavailable.
+	if props.DexIssuer != "" {
+		env["DEX_ISSUER"] = jsii.String(props.DexIssuer)
+		env["DEX_CLIENT_ID"] = jsii.String(props.DexClientID)
+		env["DEX_CLIENT_SECRET_ARN"] = jsii.String(props.DexClientSecretArn)
+		env["DEX_GRPC_ENDPOINT"] = jsii.String(props.DexGRPCEndpoint)
+	}
+	for _, name := range billingEnvNames {
+		if v := props.BillingEnv[name]; v != "" {
+			env[name] = jsii.String(v)
+		}
 	}
 
 	container := taskDef.AddContainer(jsii.String("api"), &awsecs.ContainerDefinitionOptions{
@@ -264,9 +348,15 @@ func NewControlPlaneStack(scope constructs.Construct, id string, props *ControlP
 	iconst.PutStringParam(stack, "SsmAppStackRoleArn", iconst.StringParamProps{Name: ssm.AppStackRoleArn(), Value: *appStackRole.RoleArn()})
 
 	awscdk.NewCfnOutput(stack, jsii.String("Url"), &awscdk.CfnOutputProps{Value: jsii.String("https://" + hostname)})
-	awscdk.NewCfnOutput(stack, jsii.String("GoogleRedirectUri"), &awscdk.CfnOutputProps{
-		Value:       jsii.String("https://dex." + core.BaseDomain + "/callback"),
-		Description: jsii.String("Add as the authorized redirect URI on the Google OAuth client (once)"),
+	if props.DexIssuer != "" {
+		awscdk.NewCfnOutput(stack, jsii.String("GoogleRedirectUri"), &awscdk.CfnOutputProps{
+			Value:       jsii.String("https://dex." + core.BaseDomain + "/callback"),
+			Description: jsii.String("Add as the authorized redirect URI on the Google OAuth client apps sign in through (once)"),
+		})
+	}
+	awscdk.NewCfnOutput(stack, jsii.String("GitHubCallbackUrl"), &awscdk.CfnOutputProps{
+		Value:       jsii.String("https://" + hostname + "/auth/callback"),
+		Description: jsii.String("The GitHub App's callback URL for sign-in (set by /setup/github)"),
 	})
 
 	return &ControlPlaneStack{Stack: stack, Service: service}
@@ -292,6 +382,16 @@ func newAppStackRole(stack awscdk.Stack, core config.CoreConfig) awsiam.Role {
 	})
 
 	statements := []awsiam.PolicyStatement{
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("iam:CreateRole", "iam:GetRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:DeleteRole"),
+			Resources: jsii.Strings("arn:aws:iam::" + *stack.Account() + ":role/" + core.AppName + "/build/*"),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:    jsii.Strings("iam:PassRole"),
+			Resources:  jsii.Strings("arn:aws:iam::" + *stack.Account() + ":role/" + core.AppName + "/build/*"),
+			Conditions: &map[string]interface{}{"StringEquals": map[string]interface{}{"iam:PassedToService": "codebuild.amazonaws.com"}},
+		}),
+
 		// IAM roles for app tasks.
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions: jsii.Strings(
@@ -375,9 +475,46 @@ func newAppStackRole(stack awscdk.Stack, core config.CoreConfig) awsiam.Role {
 			Actions:   jsii.Strings("ssm:GetParameters", "ssm:GetParameter"),
 			Resources: jsii.Strings(paramArn(stack, ssm.AppsRoot()+"/*")),
 		}),
+		// Serverless apps (docs/adr/0001): the adapter's functions, their
+		// URLs and permissions, the ISR queue and table, their log groups,
+		// and the zips in the sites bucket the functions are created from.
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions: jsii.Strings(
+				"lambda:CreateFunction", "lambda:DeleteFunction", "lambda:GetFunction", "lambda:GetFunctionConfiguration",
+				"lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration", "lambda:TagResource", "lambda:UntagResource", "lambda:ListTags",
+				"lambda:PutFunctionConcurrency", "lambda:DeleteFunctionConcurrency",
+				"lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig", "lambda:DeleteFunctionUrlConfig", "lambda:GetFunctionUrlConfig",
+				"lambda:AddPermission", "lambda:RemovePermission", "lambda:GetPolicy", "lambda:GetFunctionCodeSigningConfig",
+				// The AWS::Lambda::Function handler reads these back after
+				// every write, like the IAM role handler does with its lists.
+				"lambda:GetRuntimeManagementConfig", "lambda:PutRuntimeManagementConfig",
+				"lambda:GetFunctionRecursionConfig", "lambda:PutFunctionRecursionConfig",
+			),
+			Resources: jsii.Strings(*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("lambda"), Resource: jsii.String("function"), ResourceName: jsii.String(core.AppName + "-app-*"), ArnFormat: awscdk.ArnFormat_COLON_RESOURCE_NAME})),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("lambda:CreateEventSourceMapping", "lambda:DeleteEventSourceMapping", "lambda:GetEventSourceMapping", "lambda:UpdateEventSourceMapping"),
+			Resources: jsii.Strings("*"),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("sqs:CreateQueue", "sqs:DeleteQueue", "sqs:GetQueueAttributes", "sqs:SetQueueAttributes", "sqs:TagQueue", "sqs:UntagQueue", "sqs:ListQueueTags"),
+			Resources: jsii.Strings(*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("sqs"), Resource: jsii.String(core.AppName + "-app-*")})),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("dynamodb:CreateTable", "dynamodb:DeleteTable", "dynamodb:DescribeTable", "dynamodb:UpdateTable", "dynamodb:TagResource", "dynamodb:UntagResource", "dynamodb:ListTagsOfResource", "dynamodb:DescribeContinuousBackups", "dynamodb:DescribeTimeToLive"),
+			Resources: jsii.Strings(*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("dynamodb"), Resource: jsii.String("table"), ResourceName: jsii.String(core.AppName + "-app-*"), ArnFormat: awscdk.ArnFormat_SLASH_RESOURCE_NAME})),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("logs:CreateLogGroup", "logs:DeleteLogGroup", "logs:PutRetentionPolicy", "logs:TagLogGroup", "logs:TagResource", "logs:UntagResource"),
+			Resources: jsii.Strings(*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("logs"), Resource: jsii.String("log-group"), ResourceName: jsii.String("/aws/lambda/" + core.AppName + "-app-*"), ArnFormat: awscdk.ArnFormat_COLON_RESOURCE_NAME})),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("s3:GetObject", "s3:GetObjectVersion"),
+			Resources: jsii.Strings("arn:aws:s3:::" + core.AppName + "-" + core.Stage + "-sites-*/*"),
+		}),
 		// Scheduled jobs: one EventBridge Scheduler schedule per job, named
 		// after the app so the prefix bounds it. The schedule's own role is
-		// a runway-app-* role covered by the IAM statement above.
+		// a {platform}-app-* role covered by the IAM statement above.
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions: jsii.Strings(
 				"scheduler:CreateSchedule", "scheduler:UpdateSchedule", "scheduler:DeleteSchedule", "scheduler:GetSchedule",
@@ -433,13 +570,13 @@ func attachControlPlanePolicies(stack awscdk.Stack, role awsiam.Role, appStackRo
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions: jsii.Strings(
 				"cloudformation:CreateStack", "cloudformation:UpdateStack", "cloudformation:DeleteStack",
-				"cloudformation:DescribeStacks", "cloudformation:DescribeStackEvents", "cloudformation:DescribeStackResources",
+				"cloudformation:DescribeStacks", "cloudformation:DescribeStackEvents", "cloudformation:GetTemplate", "cloudformation:DescribeStackResources",
 				"cloudformation:GetTemplate", "cloudformation:CancelUpdateStack", "cloudformation:ContinueUpdateRollback",
 			),
 			Resources: jsii.Strings(stackArn),
 		}),
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-			Actions:   jsii.Strings("cloudformation:ValidateTemplate", "cloudformation:ListStacks"),
+			Actions:   jsii.Strings("cloudformation:ValidateTemplate", "cloudformation:ListStacks", "cloudformation:DescribeAccountLimits", "cloudformation:DescribeStacks", "lambda:GetAccountSettings", "servicequotas:ListServiceQuotas", "ecs:ListClusters", "ecs:ListTasks", "ecs:DescribeTasks", "elasticloadbalancing:DescribeAccountLimits", "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeListeners", "elasticloadbalancing:DescribeRules", "elasticloadbalancing:DescribeTargetGroups"),
 			Resources: jsii.Strings("*"),
 		}),
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
@@ -460,10 +597,15 @@ func attachControlPlanePolicies(stack awscdk.Stack, role awsiam.Role, appStackRo
 		}),
 		// Builds.
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
-			Actions:   jsii.Strings("codebuild:StartBuild", "codebuild:StopBuild", "codebuild:BatchGetBuilds"),
+			Actions:   jsii.Strings("codebuild:StartBuild", "codebuild:StopBuild", "codebuild:BatchGetBuilds", "codebuild:BatchGetProjects"),
 			Resources: jsii.Strings(buildArn),
 		}),
-		// App secrets: full control under the apps root, nothing above it.
+
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{Actions: jsii.Strings("iam:ListRoles"), Resources: jsii.Strings("*")}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{Actions: jsii.Strings("scheduler:GetSchedule", "scheduler:UpdateSchedule"), Resources: jsii.Strings(*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("scheduler"), Resource: jsii.String("schedule"), ResourceName: jsii.String("default/" + core.AppName + "-app-*"), ArnFormat: awscdk.ArnFormat_SLASH_RESOURCE_NAME}))}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{Actions: jsii.Strings("iam:PassRole"), Resources: jsii.Strings(*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("iam"), Region: jsii.String(""), Resource: jsii.String("role"), ResourceName: jsii.String(core.AppName + "-app-*")})), Conditions: &map[string]interface{}{"StringEquals": map[string]interface{}{"iam:PassedToService": "scheduler.amazonaws.com"}}}),
+		// App secrets and per-workspace settings: full control under those
+		// roots, nothing above them.
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions: jsii.Strings(
 				"ssm:PutParameter", "ssm:DeleteParameter", "ssm:DeleteParameters",
@@ -472,20 +614,27 @@ func attachControlPlanePolicies(stack awscdk.Stack, role awsiam.Role, appStackRo
 			),
 			Resources: jsii.Strings(
 				paramArn(stack, ssm.AppsRoot()+"/*"),
+				paramArn(stack, ssm.WorkspacesRoot()+"/*"),
 				paramArn(stack, ssm.BuildTokenPrefix()+"/*"),
+				// The pooler's login and TLS material, issued at boot.
+				paramArn(stack, ssm.PoolerRoot()+"/*"),
+				// The telemetry backend's login and metadata database, issued at boot.
+				paramArn(stack, ssm.TelemetryRoot()+"/*"),
 			),
 		}),
 		// The one-click /setup/github flow stores the GitHub App credentials
-		// under the control-plane prefix. Scoped to exactly those three names
+		// under the control-plane prefix. Scoped to exactly those five names
 		// so the task can write them once during setup but can never overwrite
-		// its own session secret or the Google client secret, which are set out
-		// of band and read-only to the running service.
+		// its own session secret, which is set out of band and read-only to
+		// the running service.
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions: jsii.Strings("ssm:PutParameter", "ssm:AddTagsToResource"),
 			Resources: jsii.Strings(
 				paramArn(stack, ssm.ControlPlaneParamPrefix()+"/GITHUB_APP_ID"),
 				paramArn(stack, ssm.ControlPlaneParamPrefix()+"/GITHUB_WEBHOOK_SECRET"),
 				paramArn(stack, ssm.ControlPlaneParamPrefix()+"/GITHUB_APP_PRIVATE_KEY"),
+				paramArn(stack, ssm.ControlPlaneParamPrefix()+"/GITHUB_CLIENT_ID"),
+				paramArn(stack, ssm.ControlPlaneParamPrefix()+"/GITHUB_CLIENT_SECRET"),
 			),
 		}),
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
@@ -554,10 +703,64 @@ func attachControlPlanePolicies(stack awscdk.Stack, role awsiam.Role, appStackRo
 				"StringEquals": map[string]interface{}{"iam:PassedToService": "ecs-tasks.amazonaws.com"},
 			},
 		}),
+		// The edge (docs/adr/0001): tenants per hostname, entries in the
+		// key-value store, the sites bucket, an app's functions, direct
+		// service updates, and the functions' addresses for the Egress tab.
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions: jsii.Strings(
+				"cloudfront:CreateDistributionTenant", "cloudfront:UpdateDistributionTenant", "cloudfront:DeleteDistributionTenant",
+				"cloudfront:GetDistributionTenant", "cloudfront:ListDistributionTenants", "cloudfront:GetManagedCertificateDetails",
+				"cloudfront:TagResource", "cloudfront:GetDistribution", "cloudfront:GetConnectionGroup",
+				"cloudfront-keyvaluestore:DescribeKeyValueStore", "cloudfront-keyvaluestore:PutKey", "cloudfront-keyvaluestore:DeleteKey", "cloudfront-keyvaluestore:GetKey", "cloudfront-keyvaluestore:UpdateKeys",
+				"acm:RequestCertificate", "acm:DescribeCertificate", "acm:DeleteCertificate", "acm:AddTagsToCertificate",
+			),
+			Resources: jsii.Strings("*"),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("s3:ListBucket", "s3:GetObject", "s3:DeleteObject", "s3:PutObject"),
+			Resources: jsii.Strings("arn:aws:s3:::"+core.AppName+"-"+core.Stage+"-sites-*", "arn:aws:s3:::"+core.AppName+"-"+core.Stage+"-sites-*/*"),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("lambda:ListAliases", "lambda:ListVersionsByFunction", "lambda:PutFunctionConcurrency", "lambda:DeleteFunctionConcurrency", "lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:UpdateFunctionCode", "lambda:UpdateFunctionConfiguration", "lambda:InvokeFunction", "lambda:PublishVersion", "lambda:CreateAlias", "lambda:GetAlias", "lambda:DeleteAlias", "lambda:DeleteFunction", "lambda:CreateFunctionUrlConfig", "lambda:GetFunctionUrlConfig", "lambda:DeleteFunctionUrlConfig", "lambda:AddPermission", "lambda:RemovePermission"),
+			Resources: jsii.Strings(*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("lambda"), Resource: jsii.String("function"), ResourceName: jsii.String(core.AppName + "-app-*"), ArnFormat: awscdk.ArnFormat_COLON_RESOURCE_NAME})),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("ecs:RegisterTaskDefinition", "ec2:DescribeNetworkInterfaces"),
+			Resources: jsii.Strings("*"),
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions: jsii.Strings("logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams", "logs:StartQuery"),
+			Resources: jsii.Strings(
+				*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("logs"), Resource: jsii.String("log-group"), ResourceName: jsii.String("/aws/lambda/" + core.AppName + "-app-*"), ArnFormat: awscdk.ArnFormat_COLON_RESOURCE_NAME}),
+				*stack.FormatArn(&awscdk.ArnComponents{Service: jsii.String("logs"), Resource: jsii.String("log-group"), ResourceName: jsii.String("/cloudfront/" + core.AppName + "-" + core.Stage + ":*"), ArnFormat: awscdk.ArnFormat_COLON_RESOURCE_NAME}),
+			),
+		}),
 		// Listener rules: read for priority allocation.
 		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 			Actions:   jsii.Strings("elasticloadbalancing:DescribeRules", "elasticloadbalancing:DescribeListeners", "elasticloadbalancing:DescribeTargetHealth"),
 			Resources: jsii.Strings("*"),
+		}),
+		// Custom domains: one ACM certificate per domain, requested with the
+		// platform tag and only ever inspected or deleted when it carries it;
+		// attached to and removed from the shared HTTPS listener (25 per
+		// listener by default, an AWS quota).
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("acm:RequestCertificate"),
+			Resources: jsii.Strings("*"),
+			Conditions: &map[string]interface{}{
+				"StringEquals": map[string]interface{}{"aws:RequestTag/platform": core.AppName},
+			},
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("acm:DescribeCertificate", "acm:DeleteCertificate", "acm:AddTagsToCertificate"),
+			Resources: jsii.Strings("*"),
+			Conditions: &map[string]interface{}{
+				"StringEquals": map[string]interface{}{"aws:ResourceTag/platform": core.AppName},
+			},
+		}),
+		awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
+			Actions:   jsii.Strings("elasticloadbalancing:AddListenerCertificates", "elasticloadbalancing:RemoveListenerCertificates", "elasticloadbalancing:DescribeListenerCertificates"),
+			Resources: jsii.Strings(*props.HttpsListener.ListenerArn()),
 		}),
 		// App buckets: empty and delete retained ones, and serve the Storage
 		// tab (list, read, write, delete objects; presigned URLs are signed

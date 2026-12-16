@@ -1,5 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom'
 import type { App } from '../../api/types'
+import { useFlag } from '../../lib/features'
 import { relativeTime } from '../../lib/time'
 import { Chip } from '../Chip/Chip'
 import { CommitLink } from '../GitHubLink/GitHubLink'
@@ -17,6 +18,7 @@ export function AppCard({ app, showOwner }: { app: App; showOwner?: boolean }) {
   const host = app.url.replace(/^https?:\/\//, '')
   const navigate = useNavigate()
   const status = appStatus(app)
+  const signInFlag = useFlag('app-sign-in-gating')
   return (
     <div className="appcard" onClick={() => navigate(`/apps/${app.name}`)}>
       <div className="appcard__top">
@@ -43,8 +45,8 @@ export function AppCard({ app, showOwner }: { app: App; showOwner?: boolean }) {
           )}
         </div>
         <div className="appcard__flags">
-          {app.kind === 'job' && <Chip tone="accent">Job</Chip>}
-          {app.requireAuth && <Chip tone="accent">Sign-in</Chip>}
+          {app.kind === 'job' ? <Chip tone="accent">Job</Chip> : <Chip tone="accent">{app.runtimeLabel}</Chip>}
+          {signInFlag && app.requireAuth && <Chip tone="accent">Sign-in</Chip>}
         </div>
       </div>
       <div className="appcard__commit">

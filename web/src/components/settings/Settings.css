@@ -119,3 +119,79 @@
   font-weight: 600;
   font-size: var(--fs-sm);
 }
+.addon__facts--4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  max-width: 560px;
+}
+@media (max-width: 640px) {
+  .addon__facts--4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.addon__more {
+  margin-top: 8px;
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+}
+
+/* domains */
+.domains .table-wrap {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+}
+.domain__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.domain__chev {
+  color: var(--ink-3);
+  width: 10px;
+}
+.domain__records > td {
+  background: var(--surface-2);
+}
+.domain__records-table {
+  background: var(--surface);
+}
+
+/* tier */
+.tier {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+.tier__hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+.tier__hint.is-on {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+/* ceiling notes: what the other tier would allow */
+.ceiling {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+.ceiling__link {
+  font-weight: 500;
+}
+.settings-card__ceilings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  margin-top: -4px;
+}

@@ -1,9 +1,10 @@
-// Package auth implements Google SSO (OAuth 2.0 / OpenID Connect) restricted
-// to one email domain, and the signed session cookie that follows.
+// Package auth implements sign-in with GitHub (the GitHub App's own OAuth
+// credentials), the signed session cookie that follows, and the middleware
+// that resolves a request to a user and the workspace they are acting in.
 //
-// Sessions are stateless: the cookie carries the user id and an expiry,
-// signed with HMAC-SHA256 under SESSION_SECRET. Revocation is by role change
-// or by rotating the secret.
+// Sessions are stateless: the cookie carries the user id, the current
+// workspace id and an expiry, signed with HMAC-SHA256 under SESSION_SECRET.
+// Revocation is by membership change or by rotating the secret.
 package auth
 
 import (
@@ -18,24 +19,27 @@ import (
 	"strings"
 	"time"
 
-	"runway/api/internal/domain"
+	"airstrip/api/internal/domain"
 )
 
 const (
-	SessionCookie = "runway_session"
-	stateCookie   = "runway_oauth_state"
+	SessionCookie = "platform_session"
+	stateCookie   = "platform_oauth_state"
 	sessionTTL    = 7 * 24 * time.Hour
 )
 
 type ctxKey struct{}
 
-// UserFrom returns the signed-in user placed on the context by RequireUser.
+// UserFrom returns the signed-in user placed on the context by RequireUser,
+// with WorkspaceID and Role set for the workspace the request acts in.
 func UserFrom(ctx context.Context) (domain.User, bool) {
 	u, ok := ctx.Value(ctxKey{}).(domain.User)
 	return u, ok
 }
 
-func withUser(ctx context.Context, u domain.User) context.Context {
+// WithUser places a user on the context; the middleware does this, tests
+// may too.
+func WithUser(ctx context.Context, u domain.User) context.Context {
 	return context.WithValue(ctx, ctxKey{}, u)
 }
 
@@ -49,10 +53,16 @@ func NewSessions(secret string, secure bool) *Sessions {
 	return &Sessions{secret: []byte(secret), secure: secure}
 }
 
-// Issue writes a session cookie for the user.
-func (s *Sessions) Issue(w http.ResponseWriter, userID string) {
+// Session is what a cookie carries.
+type Session struct {
+	UserID      string
+	WorkspaceID string // the workspace the user is acting in; "" when none
+}
+
+// Issue writes a session cookie.
+func (s *Sessions) Issue(w http.ResponseWriter, sess Session) {
 	exp := time.Now().Add(sessionTTL).Unix()
-	payload := userID + "|" + strconv.FormatInt(exp, 10)
+	payload := sess.UserID + "|" + sess.WorkspaceID + "|" + strconv.FormatInt(exp, 10)
 	sig := s.sign(payload)
 	value := base64.RawURLEncoding.EncodeToString([]byte(payload + "|" + sig))
 	http.SetCookie(w, &http.Cookie{
@@ -81,29 +91,29 @@ func (s *Sessions) Clear(w http.ResponseWriter) {
 
 var errBadSession = errors.New("invalid session")
 
-// UserID extracts and verifies the user id from the request's cookie.
-func (s *Sessions) UserID(r *http.Request) (string, error) {
+// Read extracts and verifies the session from the request's cookie.
+func (s *Sessions) Read(r *http.Request) (Session, error) {
 	c, err := r.Cookie(SessionCookie)
 	if err != nil {
-		return "", errBadSession
+		return Session{}, errBadSession
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(c.Value)
 	if err != nil {
-		return "", errBadSession
+		return Session{}, errBadSession
 	}
 	parts := strings.Split(string(raw), "|")
-	if len(parts) != 3 {
-		return "", errBadSession
+	if len(parts) != 4 {
+		return Session{}, errBadSession
 	}
-	userID, expStr, sig := parts[0], parts[1], parts[2]
-	if !hmac.Equal([]byte(sig), []byte(s.sign(userID+"|"+expStr))) {
-		return "", errBadSession
+	userID, wsID, expStr, sig := parts[0], parts[1], parts[2], parts[3]
+	if !hmac.Equal([]byte(sig), []byte(s.sign(userID+"|"+wsID+"|"+expStr))) {
+		return Session{}, errBadSession
 	}
 	exp, err := strconv.ParseInt(expStr, 10, 64)
-	if err != nil || time.Now().Unix() > exp {
-		return "", errBadSession
+	if err != nil || time.Now().Unix() > exp || userID == "" {
+		return Session{}, errBadSession
 	}
-	return userID, nil
+	return Session{UserID: userID, WorkspaceID: wsID}, nil
 }
 
 func (s *Sessions) sign(payload string) string {

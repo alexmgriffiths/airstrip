@@ -1,5 +1,6 @@
-// Package ghapp implements the GitHub App side of Runway: webhook receipt and
-// (next) installation-token minting for cloning private repos during builds.
+// Package ghapp implements the GitHub App side of the platform: webhook
+// receipt, app JWTs and installation tokens, repository reads, and the
+// manifest flow that creates the App.
 package ghapp
 
 import (
@@ -43,7 +44,7 @@ type PushEvent struct {
 }
 
 // IsDefaultBranch reports whether the push landed on the repo's default
-// branch. Runway only deploys the default branch (no preview environments).
+// branch. The platform only deploys the default branch (no preview environments).
 func (e PushEvent) IsDefaultBranch() bool {
 	return e.Ref == "refs/heads/"+e.Repository.DefaultBranch
 }
@@ -51,10 +52,34 @@ func (e PushEvent) IsDefaultBranch() bool {
 // PushFunc receives verified, non-delete pushes.
 type PushFunc func(PushEvent)
 
+// EventRepo is a repository as named in installation payloads.
+type EventRepo struct {
+	ID       int64  `json:"id"`
+	FullName string `json:"full_name"`
+}
+
+// InstallationEvent is a verified "installation" or
+// "installation_repositories" delivery: the App was installed, removed,
+// suspended or unsuspended on an account, granted new permissions, or had
+// repositories added to or removed from its reach.
+type InstallationEvent struct {
+	// Event is the X-GitHub-Event header: "installation" or "installation_repositories".
+	Event string `json:"-"`
+	// Action: created, deleted, suspend, unsuspend, new_permissions_accepted
+	// for installation; added, removed for installation_repositories.
+	Action              string       `json:"action"`
+	Installation        Installation `json:"installation"`
+	RepositoriesAdded   []EventRepo  `json:"repositories_added"`
+	RepositoriesRemoved []EventRepo  `json:"repositories_removed"`
+}
+
 type WebhookHandler struct {
 	secret []byte
 	log    *slog.Logger
 	onPush PushFunc
+	// OnInstallation receives verified installation and
+	// installation_repositories events. nil acknowledges them and does nothing.
+	OnInstallation func(InstallationEvent)
 }
 
 func NewWebhookHandler(secret string, log *slog.Logger, onPush PushFunc) *WebhookHandler {
@@ -96,9 +121,22 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.onPush(ev)
 		w.WriteHeader(http.StatusAccepted)
 		return
+	case "installation", "installation_repositories":
+		var ev InstallationEvent
+		if err := json.Unmarshal(body, &ev); err != nil || ev.Installation.ID == 0 {
+			http.Error(w, "malformed installation payload", http.StatusBadRequest)
+			return
+		}
+		ev.Event = event
+		if h.OnInstallation == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		h.OnInstallation(ev)
+		w.WriteHeader(http.StatusAccepted)
+		return
 	default:
-		// installation, installation_repositories, etc. are handled once the
-		// app registry exists. Acknowledge so GitHub does not retry.
+		// repository, etc. Acknowledge so GitHub does not retry.
 		h.log.Debug("ignoring webhook event", "event", event)
 		w.WriteHeader(http.StatusNoContent)
 	}

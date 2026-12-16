@@ -1,7 +1,8 @@
 package stacks
 
 import (
-	"runway/infra/internal/config"
+	"airstrip/infra/internal/config"
+	"airstrip/infra/internal/outputs"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
@@ -21,13 +22,15 @@ import (
 // cluster, ALB and database.
 type DexStackProps struct {
 	awscdk.StackProps
-	Core            config.CoreConfig
-	Vpc             awsec2.IVpc
-	Cluster         awsecs.ICluster
-	HttpsListener   awselasticloadbalancingv2.IApplicationListener
-	AlbSecurityGrp  awsec2.ISecurityGroup
-	Namespace       awsservicediscovery.IPrivateDnsNamespace
-	ImageTag        string
+	Core           config.CoreConfig
+	Vpc            awsec2.IVpc
+	Cluster        awsecs.ICluster
+	HttpsListener  awselasticloadbalancingv2.IApplicationListener
+	AlbSecurityGrp awsec2.ISecurityGroup
+	Namespace      awsservicediscovery.IPrivateDnsNamespace
+	ImageTag       string
+	// AllowedEmailDom, when set, restricts app sign-in to one Google
+	// Workspace domain (Dex hostedDomains). Empty means any Google account.
 	AllowedEmailDom string
 }
 
@@ -53,8 +56,11 @@ type DexStack struct {
 const (
 	dexHTTPPort = 5556
 	dexGRPCPort = 5557
-	dexClientID = "runway-apps"
 )
+
+// dexClientID is the one OAuth client every gated app shares; the control
+// plane defaults DEX_CLIENT_ID to the same {platform}-apps.
+func dexClientID(core config.CoreConfig) string { return core.AppName + "-apps" }
 
 func NewDexStack(scope constructs.Construct, id string, props *DexStackProps) *DexStack {
 	stack := awscdk.NewStack(scope, jsii.String(id), &props.StackProps)
@@ -74,10 +80,13 @@ func NewDexStack(scope constructs.Construct, id string, props *DexStackProps) *D
 		},
 	})
 
+	// The Google OAuth client apps sign in through lives with this stack, not
+	// the control plane: the control plane never sees it.
+	ssm := outputs.NewCoreSSM(core)
 	googleSecret := awsssm.StringParameter_FromSecureStringParameterAttributes(stack, jsii.String("GoogleSecret"),
-		&awsssm.SecureStringParameterAttributes{ParameterName: jsii.String("/" + core.AppName + "/" + core.Stage + "/control-plane/GOOGLE_CLIENT_SECRET")})
+		&awsssm.SecureStringParameterAttributes{ParameterName: jsii.String(ssm.DexParamPrefix() + "/GOOGLE_CLIENT_SECRET")})
 	googleID := awsssm.StringParameter_FromSecureStringParameterAttributes(stack, jsii.String("GoogleId"),
-		&awsssm.SecureStringParameterAttributes{ParameterName: jsii.String("/" + core.AppName + "/" + core.Stage + "/control-plane/GOOGLE_CLIENT_ID")})
+		&awsssm.SecureStringParameterAttributes{ParameterName: jsii.String(ssm.DexParamPrefix() + "/GOOGLE_CLIENT_ID")})
 
 	logGroup := awslogs.NewLogGroup(stack, jsii.String("LogGroup"), &awslogs.LogGroupProps{
 		LogGroupName:  jsii.String("/ecs/" + core.AppName + "/dex"),
@@ -110,7 +119,7 @@ func NewDexStack(scope constructs.Construct, id string, props *DexStackProps) *D
 		Logging:       awsecs.LogDrivers_AwsLogs(&awsecs.AwsLogDriverProps{LogGroup: logGroup, StreamPrefix: jsii.String("dex")}),
 		Environment: &map[string]*string{
 			"DEX_ISSUER":          jsii.String(issuer),
-			"DEX_CLIENT_ID":       jsii.String(dexClientID),
+			"DEX_CLIENT_ID":       jsii.String(dexClientID(core)),
 			"DEX_HTTP_ADDR":       jsii.String("0.0.0.0:5556"),
 			"DEX_GRPC_ADDR":       jsii.String("0.0.0.0:5557"),
 			"DEX_GOOGLE_REDIRECT": jsii.String(issuer + "/callback"),
@@ -185,7 +194,7 @@ func NewDexStack(scope constructs.Construct, id string, props *DexStackProps) *D
 		ClientSecret:  clientSecret,
 		Issuer:        issuer,
 		GRPCEndpoint:  "dex." + core.AppName + "-" + core.Stage + ".local:5557",
-		ClientID:      dexClientID,
+		ClientID:      dexClientID(core),
 		Service:       service,
 		SecurityGroup: sg,
 	}

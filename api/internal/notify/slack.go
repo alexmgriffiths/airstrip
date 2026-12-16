@@ -1,5 +1,5 @@
 // Package notify posts deployment events to a Slack incoming webhook. One
-// sandbox-wide webhook, configured by an admin; each app can opt out.
+// webhook per workspace, configured by a workspace admin; each app can opt out.
 package notify
 
 import (
@@ -12,7 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"runway/api/internal/domain"
+	"airstrip/api/internal/domain"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 // Event is what happened to a deployment.
@@ -27,8 +28,8 @@ const (
 
 // Links the message points at.
 type Links struct {
-	App         string // https://echo.sandbox.fufild.com
-	Deployments string // https://runway.../apps/echo/deployments
+	App         string // https://echo-7f3k.{baseDomain}
+	Deployments string // https://{platform}.../apps/echo/deployments
 	Commit      string // https://github.com/org/repo/commit/sha, "" if unknown
 }
 
@@ -133,20 +134,13 @@ func fmtDuration(d time.Duration) string {
 	return fmt.Sprintf("%dm %ds", s/60, s%60)
 }
 
-// AllowRequest tells the admins someone wants a repository made deployable.
-func AllowRequest(by, repo, note, adminURL string) Message {
-	text := fmt.Sprintf("🙋 *%s wants to deploy `%s`.*", by, repo)
-	if note != "" {
-		text += "\n> " + strings.ReplaceAll(note, "\n", "\n> ")
-	}
-	text += fmt.Sprintf("\nAllow it under <%s|Admin → Deployable repositories>.", adminURL)
-	return Message{Text: by + " wants to deploy " + repo, Blocks: []map[string]any{{"type": "section", "text": mrkdwn(text)}}}
+// Test is the message "Send a test" posts.
+func Test(product, by string) Message {
+	return Message{Text: product + " is connected.", Blocks: []map[string]any{{"type": "section", "text": mrkdwn("👋 *" + product + " is connected.* Deployment updates for every app in this workspace will land here. Test sent by " + by + ".")}}}
 }
 
-// Test is the message "Send a test" posts.
-func Test(by string) Message {
-	return Message{Text: "Runway is connected.", Blocks: []map[string]any{{"type": "section", "text": mrkdwn("👋 *Runway is connected.* Deployment updates for every app will land here. Test sent by " + by + ".")}}}
-}
+// client traces every webhook post as a child of the caller's span.
+var client = &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)}
 
 // Send posts one message. Slack answers "ok" on success.
 func Send(ctx context.Context, webhookURL string, m Message) error {
@@ -164,7 +158,7 @@ func Send(ctx context.Context, webhookURL string, m Message) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := http.DefaultClient.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("slack: %w", err)
 	}
@@ -175,4 +169,53 @@ func Send(ctx context.Context, webhookURL string, m Message) error {
 		return fmt.Errorf("slack answered %d: %s", res.StatusCode, strings.TrimSpace(b.String()))
 	}
 	return nil
+}
+
+// DatabaseEvent is what the database guard did to one app's database.
+type DatabaseEvent string
+
+const (
+	DBNotice      DatabaseEvent = "notice"
+	DBCooldown    DatabaseEvent = "cooldown"
+	DBSuspended   DatabaseEvent = "suspended"
+	DBLifted      DatabaseEvent = "lifted"
+	DBReadOnly    DatabaseEvent = "read_only"
+	DBWritable    DatabaseEvent = "writable"
+	DBSizeWarning DatabaseEvent = "size_warning"
+)
+
+// Database builds the card for a guard event: the app, what happened, the
+// owner-facing reason, and a link to the app's Database tab. The reason is
+// the same text the app's owner sees in the UI, so it never mentions any
+// other app.
+func Database(appName string, ev DatabaseEvent, reason, databaseTabURL string) Message {
+	var icon, what string
+	switch ev {
+	case DBNotice:
+		icon, what = "⚠️", "database heads-up"
+	case DBCooldown:
+		icon, what = "🧊", "database cooling down"
+	case DBSuspended:
+		icon, what = "⛔", "database suspended"
+	case DBLifted:
+		icon, what = "✅", "database limits restored"
+	case DBReadOnly:
+		icon, what = "🔒", "database is read-only"
+	case DBWritable:
+		icon, what = "🔓", "database is writable again"
+	case DBSizeWarning:
+		icon, what = "📦", "database nearly full"
+	default:
+		icon, what = "ℹ️", "database "+string(ev)
+	}
+	lines := []string{fmt.Sprintf("%s *%s · %s*", icon, appName, what)}
+	if reason != "" {
+		lines = append(lines, "> "+strings.ReplaceAll(reason, "\n", "\n> "))
+	}
+	lines = append(lines, fmt.Sprintf("<%s|Open the Database tab>", databaseTabURL))
+	fallback := fmt.Sprintf("%s: %s", appName, what)
+	if reason != "" {
+		fallback += " — " + reason
+	}
+	return Message{Text: fallback, Blocks: []map[string]any{{"type": "section", "text": mrkdwn(strings.Join(lines, "\n"))}}}
 }

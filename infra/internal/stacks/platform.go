@@ -1,28 +1,32 @@
 package stacks
 
 import (
-	"runway/infra/internal/config"
-	iconst "runway/infra/internal/constructs"
-	"runway/infra/internal/outputs"
+	"airstrip/infra/internal/config"
+	iconst "airstrip/infra/internal/constructs"
+	"airstrip/infra/internal/outputs"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsecs"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsservicediscovery"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awssns"
+	"github.com/aws/aws-cdk-go/awscdk/v2/awssqs"
 	"github.com/aws/constructs-go/constructs/v10"
 	"github.com/aws/jsii-runtime-go"
 )
 
 type PlatformStackProps struct {
 	awscdk.StackProps
-	Core config.CoreConfig
-	Vpc  awsec2.IVpc
+	Core        config.CoreConfig
+	Vpc         awsec2.IVpc
+	UsageAlerts awssns.ITopic
 }
 
 type PlatformStack struct {
 	awscdk.Stack
-	Cluster   awsecs.ICluster
-	Namespace awsservicediscovery.IPrivateDnsNamespace
+	JobUsageQueue awssqs.IQueue
+	Cluster       awsecs.ICluster
+	Namespace     awsservicediscovery.IPrivateDnsNamespace
 }
 
 func NewPlatformStack(scope constructs.Construct, id string, props *PlatformStackProps) *PlatformStack {
@@ -44,6 +48,8 @@ func NewPlatformStack(scope constructs.Construct, id string, props *PlatformStac
 		// FARGATE + FARGATE_SPOT so per-app stacks can run on Spot.
 		EnableFargateCapacityProviders: jsii.Bool(true),
 	})
+
+	usageQueue := newJobUsageQueue(stack, cluster.ClusterArn(), props.UsageAlerts)
 
 	// Publish SSM outputs
 	ssm := outputs.NewCoreSSM(props.Core)
@@ -67,8 +73,9 @@ func NewPlatformStack(scope constructs.Construct, id string, props *PlatformStac
 	})
 
 	return &PlatformStack{
-		Stack:     stack,
-		Cluster:   cluster,
-		Namespace: ns,
+		Stack:         stack,
+		JobUsageQueue: usageQueue,
+		Cluster:       cluster,
+		Namespace:     ns,
 	}
 }

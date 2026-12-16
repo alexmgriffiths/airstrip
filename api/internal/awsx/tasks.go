@@ -3,6 +3,7 @@ package awsx
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,9 +14,10 @@ import (
 
 // TaskInfo is one ECS task as the scheduled-job watcher sees it.
 type TaskInfo struct {
+	CPU           int
 	ARN           string
-	Family        string // task definition family, e.g. runway-app-echo
-	Group         string // "service:runway-app-echo" or "job:nightly"
+	Family        string // task definition family, e.g. {platform}-app-echo
+	Group         string // "service:{platform}-app-echo" or "job:nightly"
 	LastStatus    string // PROVISIONING, RUNNING, STOPPED, ...
 	StoppedReason string
 	CreatedAt     time.Time
@@ -74,6 +76,7 @@ func (t *taskClient) ListTasks(ctx context.Context, cluster string, stopped bool
 				StartedAt:     aws.ToTime(task.StartedAt),
 				StoppedAt:     aws.ToTime(task.StoppedAt),
 			}
+			info.CPU, _ = strconv.Atoi(aws.ToString(task.Cpu))
 			for _, c := range task.Containers {
 				if aws.ToString(c.Name) == "app" && c.ExitCode != nil {
 					code := int(*c.ExitCode)
@@ -100,7 +103,7 @@ func (t *taskClient) RunTask(ctx context.Context, cluster, service, family, grou
 		TaskDefinition:       aws.String(family), // latest ACTIVE revision
 		Count:                aws.Int32(1),
 		Group:                aws.String(group),
-		StartedBy:            aws.String("runway"),
+		StartedBy:            aws.String("control-plane"),
 		NetworkConfiguration: s.NetworkConfiguration,
 		EnableECSManagedTags: true,
 		PropagateTags:        ecstypes.PropagateTagsTaskDefinition,
@@ -131,7 +134,7 @@ func (t *taskClient) StopTask(ctx context.Context, cluster, arn, reason string) 
 	return err
 }
 
-// familyOf extracts "runway-app-echo" from ".../task-definition/runway-app-echo:12".
+// familyOf extracts "{platform}-app-echo" from ".../task-definition/{platform}-app-echo:12".
 func familyOf(taskDefArn string) string {
 	s := taskDefArn
 	if i := strings.LastIndex(s, "/"); i >= 0 {

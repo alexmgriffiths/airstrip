@@ -11,3 +11,25 @@
   color: var(--ink-2);
   overflow-wrap: anywhere;
 }
+
+/* typed confirmation: the word has to be typed before the action runs */
+.confirm--typed {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.confirm__hint {
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+}
+.confirm__row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.confirm__input {
+  width: 200px;
+  max-width: 100%;
+}

@@ -12,19 +12,22 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 
-/** What a member sees: the reason, what to update, and who can allow a finding. */
+/** What a member sees: the reason and what to update, with no way to override. */
 export const BlockedAsMember: Story = {}
 
-/** An admin can allow a vulnerability id on every app and rebuild. */
-export const BlockedAsAdmin: Story = {
+/** A member with the build permission can rebuild the same commit. */
+export const BlockedWithRetry: Story = { args: { onRetry: () => {} } }
+
+/** A workspace owner or admin can deploy the blocked build anyway. */
+export const BlockedAsWorkspaceAdmin: Story = {
   args: {
-    onAllow: () => new Promise((r) => setTimeout(r, 600)),
+    onOverride: () => new Promise((r) => setTimeout(r, 600)),
     onRetry: () => {},
   },
 }
 
-/** A clean build that still carries an allowed finding. */
-export const PassedWithAllowed: Story = { args: { deployment: fx.allowedScanDeployment } }
+/** The workspace warns about vulnerabilities, so this one is live with its findings on it. */
+export const Warned: Story = { args: { deployment: fx.warnedScanDeployment } }
 
 /** The gate failed but its findings could not be read back from the log. */
 export const BlockedWithoutFindings: Story = {

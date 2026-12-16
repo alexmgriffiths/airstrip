@@ -4,9 +4,9 @@ import (
 	"errors"
 	"net/http"
 
-	"runway/api/internal/auth"
-	"runway/api/internal/deploy"
-	"runway/api/internal/domain"
+	"airstrip/api/internal/auth"
+	"airstrip/api/internal/deploy"
+	"airstrip/api/internal/domain"
 )
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request, app domain.App) {
@@ -39,11 +39,12 @@ func (s *Server) handleSetNotify(w http.ResponseWriter, r *http.Request, app dom
 	writeJSON(w, http.StatusOK, s.toApp(r, updated))
 }
 
-func (s *Server) handleAdminNotifications(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"slackConfigured": s.deploy.SlackConfigured(r.Context())})
+func (s *Server) handleNotifications(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFrom(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"slackConfigured": s.deploy.SlackConfigured(r.Context(), u.WorkspaceID)})
 }
 
-func (s *Server) handleAdminSetSlack(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSetSlack(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFrom(r.Context())
 	var b struct {
 		WebhookURL string `json:"webhookUrl"`
@@ -56,10 +57,10 @@ func (s *Server) handleAdminSetSlack(w http.ResponseWriter, r *http.Request) {
 		s.failValidation(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"slackConfigured": s.deploy.SlackConfigured(r.Context())})
+	writeJSON(w, http.StatusOK, map[string]any{"slackConfigured": s.deploy.SlackConfigured(r.Context(), u.WorkspaceID)})
 }
 
-func (s *Server) handleAdminTestSlack(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleTestSlack(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFrom(r.Context())
 	if err := s.deploy.TestSlack(r.Context(), u); err != nil {
 		if errors.Is(err, deploy.ErrNotAttached) {

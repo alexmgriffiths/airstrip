@@ -7,7 +7,7 @@ const meta = {
   title: 'Navigation/TopBar',
   component: TopBar,
   parameters: { layout: 'fullscreen' },
-  args: { crumbs: [{ label: 'echo' }], stage: 'sandbox', user: fx.admin, onSignOut: () => {} },
+  args: { crumbs: [{ label: 'echo' }], stage: 'sandbox', user: fx.admin, workspaces: fx.workspaces, onSignOut: () => {}, onSwitchWorkspace: () => {}, onCreateWorkspace: () => Promise.resolve() },
 } satisfies Meta<typeof TopBar>
 
 export default meta
@@ -17,6 +17,7 @@ export const InApp: Story = {}
 export const Home: Story = { args: { crumbs: [] } }
 export const Member: Story = { args: { user: fx.member, crumbs: [{ label: 'New app' }] } }
 export const DeepCrumb: Story = { args: { crumbs: [{ label: 'echo', to: '/apps/echo' }, { label: 'Settings' }] } }
+export const OperatorConsole: Story = { args: { crumbs: [{ label: 'Operator console' }], operatorMode: true } }
 
 export const WithTabs: Story = {
   render: (args) => (

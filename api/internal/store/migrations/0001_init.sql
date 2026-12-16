@@ -1,4 +1,4 @@
--- Control plane schema. Lives in the "runway" database on the shared Postgres.
+-- Control plane schema. Lives in the "{platform}" database on the shared Postgres.
 -- App databases are separate DATABASEs on the same instance, never tables here.
 
 CREATE TABLE users (
@@ -70,7 +70,7 @@ CREATE INDEX deployments_app_started_idx ON deployments(app_id, started_at DESC)
 CREATE INDEX deployments_active_idx ON deployments(finished_at) WHERE finished_at IS NULL;
 
 -- Only the key and audit trail. Values live in SSM at
--- /runway/{stage}/apps/{app}/{key} as SecureString.
+-- /{platform}/{stage}/apps/{app}/{key} as SecureString.
 CREATE TABLE env_vars (
     app_id      TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,
     key         TEXT NOT NULL CHECK (key ~ '^[A-Z][A-Z0-9_]{0,63}$'),

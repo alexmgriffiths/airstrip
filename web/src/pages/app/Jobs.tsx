@@ -1,14 +1,18 @@
 import { useState } from "react";
-import { api, ApiError } from "../../api/client";
+import { api, ApiError, failure } from "../../api/client";
 import type { App, CronJob, CronJobInput, CronRun } from "../../api/types";
 import { RunsTable, runLabel, runTone } from "../../components/RunsTable";
+import { CeilingNote } from "../../components/settings/CeilingNote";
+import { useFlag } from "../../lib/features";
+import { reliableLimits } from "../../lib/limits";
+import { useMeta } from "../../lib/session";
 import { relativeTime } from "../../lib/time";
 import { usePoll } from "../../lib/usePoll";
 import { ConfirmButton } from "../../ui/Actions/ConfirmButton";
 import { Button } from "../../ui/Button/Button";
 import { Card, CardBody, CardFooter, CardHeader } from "../../ui/Card/Card";
 import { Chip } from "../../ui/Chip/Chip";
-import { EmptyState, ErrorNote } from "../../ui/Feedback/Feedback";
+import { EmptyState, ErrorNote, Notice } from "../../ui/Feedback/Feedback";
 import { Field } from "../../ui/Form/Field";
 import { Input, Select } from "../../ui/Form/Input";
 import { Switch } from "../../ui/Form/Switch";
@@ -25,7 +29,7 @@ import "./Jobs.css";
 /**
  * Extra jobs on a web app: a command run inside the app's own image on a
  * schedule, as a one-off task. Same image, variables and database as the
- * running app; nothing shared with it; stopped if it outlives its limit.
+ * running app; its own process and memory; stopped if it outlives its limit.
  */
 export function Jobs() {
   const { app, reloadApp } = useApp();
@@ -38,7 +42,7 @@ export function Jobs() {
     deps: [app.name, anyJobs],
   });
   const fail = (e: unknown, fallback: string) =>
-    toast.fail(e instanceof ApiError ? e.message : fallback);
+    toast.fail(failure(e, fallback));
 
   return (
     <div className="stack stack--lg">
@@ -139,13 +143,17 @@ export function JobsPanel({
   };
   const locked = app.status === "deleting";
   const lastRun = (name: string) => runs.find((r) => r.job === name);
+  const meta = useMeta();
+  const tierFlag = useFlag("reliable-tier");
+  const maxJobs = app.limits.jobs;
+  const up = tierFlag ? reliableLimits(meta, app) : null;
 
   return (
     <>
       <p className="muted small">
         A job runs a command inside this app's image on a schedule, as its own
         short-lived task: same code, variables and database as the running app,
-        nothing shared with it. Times are UTC. A job that outlives its time
+        its own process and memory. Times are UTC. A job that outlives its time
         limit is stopped.
       </p>
 
@@ -243,7 +251,14 @@ export function JobsPanel({
         </Card>
       )}
 
-      <AddJob disabled={locked} onAdd={onAdd} />
+      <AddJob
+        disabled={locked || jobs.length >= maxJobs}
+        atLimit={jobs.length >= maxJobs}
+        maxJobs={maxJobs}
+        moreJobs={up && up.jobs > maxJobs ? up.jobs : null}
+        settingsTo={`/apps/${app.name}/settings#tier`}
+        onAdd={onAdd}
+      />
 
       {runs.length > 0 && (
         <Card>
@@ -260,9 +275,19 @@ export function JobsPanel({
 
 function AddJob({
   disabled,
+  atLimit,
+  maxJobs,
+  moreJobs,
+  settingsTo,
   onAdd,
 }: {
   disabled: boolean;
+  /** The app already has as many jobs as its tier allows. */
+  atLimit?: boolean;
+  maxJobs?: number;
+  /** How many jobs Reliable allows, when that is more than this tier. */
+  moreJobs?: number | null;
+  settingsTo?: string;
   onAdd: (input: CronJobInput) => Promise<void>;
 }) {
   const [name, setName] = useState("");
@@ -363,13 +388,23 @@ function AddJob({
             spellCheck={false}
           />
         </Field>
+        {atLimit && maxJobs !== undefined && (
+          <div className="stack stack--sm">
+            <Notice tone="warn">
+              This app has all {maxJobs} of the jobs its tier allows. Turn one off and delete it to make room for another.
+            </Notice>
+            {moreJobs != null && <CeilingNote to={settingsTo}>{moreJobs} jobs</CeilingNote>}
+          </div>
+        )}
         {error && <ErrorNote>{error}</ErrorNote>}
       </CardBody>
       <CardFooter
         note={
-          schedule.trim()
-            ? `Will run ${describeSchedule(schedule)}. Adding a job redeploys the app so the schedule takes effect.`
-            : ""
+          atLimit
+            ? `${maxJobs} of ${maxJobs} jobs used.`
+            : schedule.trim()
+              ? `Will run ${describeSchedule(schedule)}. Adding a job redeploys the app so the schedule takes effect.`
+              : ""
         }
       >
         <Button

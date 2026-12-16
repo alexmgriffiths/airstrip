@@ -1,5 +1,5 @@
 // Package detect inspects a checked-out repository and proposes a build plan,
-// the way Cloudflare Pages pre-fills "framework preset", "build command" and
+// the way hosted static-site platforms pre-fill "framework preset", "build command" and
 // "output directory". Everything it returns is a default the user can edit in
 // the UI before the first deploy.
 package detect
@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"io/fs"
 	"strings"
+
+	"airstrip/api/internal/domain"
 )
 
 // Builder is the mechanism used to turn source into an image.
@@ -55,6 +57,16 @@ type Plan struct {
 	Env map[string]string `json:"env"`
 	// Notes are human-readable reasons shown in the UI.
 	Notes []string `json:"notes"`
+
+	// Runtime is how the app deploys, decided from the framework and its
+	// manifest: static files, the framework's functions, or a container.
+	// RuntimeReason says why in the words the wizard shows. StaticMode is
+	// how a static site's paths resolve (spa | pages); Adapter names the
+	// serverless adapter (opennext | nitro). See docs/adr/0001.
+	Runtime       domain.Runtime `json:"runtime"`
+	RuntimeReason string         `json:"runtimeReason"`
+	StaticMode    string         `json:"staticMode,omitempty"`
+	Adapter       string         `json:"adapter,omitempty"`
 }
 
 type packageJSON struct {
@@ -83,12 +95,14 @@ func Detect(root fs.FS) Plan {
 
 	// 1. A Dockerfile always wins. If someone went to the trouble, honor it.
 	if exists("Dockerfile") {
-		return Plan{
+		p := Plan{
 			Framework: FrameworkDockerfile,
 			Builder:   BuilderDockerfile,
 			Port:      8080,
 			Notes:     []string{"Dockerfile found; using it as-is. Set PORT in the container to 8080 or change the port here."},
 		}
+		p.container("A Dockerfile is a container by definition.")
+		return p
 	}
 
 	// 2. Node ecosystem.
@@ -108,23 +122,26 @@ func Detect(root fs.FS) Plan {
 		if exists("Procfile") {
 			p.Notes = append(p.Notes, "Procfile found; its `web:` process will be used.")
 		}
+		p.container("Python apps run as a container.")
 		return p
 	}
 
 	// 4. Go.
 	if exists("go.mod") {
-		return Plan{
+		p := Plan{
 			Framework: FrameworkGo,
 			Builder:   BuilderBuildpacks,
 			Port:      8080,
 			Env:       map[string]string{},
 			Notes:     []string{"Go module detected. The buildpack builds ./ by default; set BP_GO_TARGETS for a different main package."},
 		}
+		p.container("Go apps run as a container.")
+		return p
 	}
 
 	// 5. Plain static site.
 	if exists("index.html") {
-		return Plan{
+		p := Plan{
 			Framework: FrameworkStatic,
 			Builder:   BuilderStatic,
 			OutputDir: ".",
@@ -132,15 +149,19 @@ func Detect(root fs.FS) Plan {
 			Env:       staticEnv("."),
 			Notes:     []string{"index.html at the repo root; serving the repository as a static site."},
 		}
+		p.static(domain.StaticModePages, "Plain HTML deploys as static files; nothing runs.")
+		return p
 	}
 
-	return Plan{
+	p := Plan{
 		Framework: FrameworkUnknown,
 		Builder:   BuilderBuildpacks,
 		Port:      8080,
 		Env:       map[string]string{},
 		Notes:     []string{"Could not detect a framework. Buildpacks will try; add a Dockerfile if the build fails."},
 	}
+	p.container("No framework was recognized, so this app runs as a container.")
+	return p
 }
 
 func detectNode(root fs.FS) Plan {
@@ -149,7 +170,7 @@ func detectNode(root fs.FS) Plan {
 		_ = json.Unmarshal(b, &pkg)
 	}
 	build, hasBuild := pkg.script("build")
-	_, hasStart := pkg.script("start")
+	start, hasStart := pkg.script("start")
 
 	base := Plan{
 		Builder: BuilderBuildpacks,
@@ -160,6 +181,9 @@ func detectNode(root fs.FS) Plan {
 		base.BuildCommand = "npm run build"
 		base.Env["BP_NODE_RUN_SCRIPTS"] = "build"
 	}
+	// A dependency that holds a connection open decides the runtime for
+	// every framework below: the adapters do not carry websockets.
+	socket := socketDep(pkg)
 
 	switch {
 	case pkg.has("next"):
@@ -170,8 +194,20 @@ func detectNode(root fs.FS) Plan {
 			base.StartCommand = "npx next start -p $PORT"
 		}
 		base.Notes = append(base.Notes, "Next.js detected; built with `next build` and served with `next start`.")
-		if strings.Contains(build, "export") {
-			return staticPlan(FrameworkNext, "out", "Next.js static export detected (`next export`).")
+		if strings.Contains(build, "export") || nextExportRe.MatchString(readAny(root, configFiles["next"])) {
+			p := staticPlan(FrameworkNext, "out", "Next.js static export detected (`next export`).")
+			p.static(domain.StaticModePages, "Next.js is set to export static files (output: \"export\"), so nothing runs.")
+			return p
+		}
+		switch {
+		case socket != "":
+			base.container(socket + " needs a server that stays up (websockets), so this app runs as a container.")
+		case hasStart && customStartRe.MatchString(start) && !strings.Contains(start, "next start"):
+			base.container("Next.js with a custom server (" + start + ") runs as a container.")
+		case existsAny(root, "server.js", "server.mjs", "server.ts") != "":
+			base.container("Next.js with a custom server (" + existsAny(root, "server.js", "server.mjs", "server.ts") + ") runs as a container.")
+		default:
+			base.serverless(AdapterOpenNext, "Next.js deploys serverless through its adapter, so nothing stays up between requests.")
 		}
 		return base
 
@@ -179,35 +215,60 @@ func detectNode(root fs.FS) Plan {
 		base.Framework = FrameworkNuxt
 		base.StartCommand = "node .output/server/index.mjs"
 		base.Notes = append(base.Notes, "Nuxt detected; serving the Nitro output.")
+		switch {
+		case nuxtNoSSRRe.MatchString(readAny(root, configFiles["nuxt"])):
+			p := staticPlan(FrameworkNuxt, ".output/public", "Nuxt with ssr: false generates a static site.")
+			p.BuildCommand = "npx nuxt generate"
+			p.static(domain.StaticModePages, "Nuxt is set to ssr: false, so it generates static files and nothing runs.")
+			return p
+		case socket != "":
+			base.container(socket + " needs a server that stays up (websockets), so this app runs as a container.")
+		default:
+			base.serverless(AdapterNitro, "Nuxt deploys serverless through Nitro's AWS preset, so nothing stays up between requests.")
+		}
 		return base
 
 	case pkg.has("@sveltejs/kit"):
 		base.Framework = FrameworkSvelteKit
+		if pkg.has("@sveltejs/adapter-static") {
+			p := staticPlan(FrameworkSvelteKit, "build", "SvelteKit with adapter-static detected.")
+			p.static(domain.StaticModePages, "SvelteKit is using adapter-static, so it builds static files and nothing runs.")
+			return p
+		}
 		base.StartCommand = "node build"
 		base.Notes = append(base.Notes, "SvelteKit detected; assumes @sveltejs/adapter-node. Use adapter-static for a static site.")
+		base.container("SvelteKit with adapter-node runs as a container. Use @sveltejs/adapter-static for a static site.")
 		return base
 
 	case pkg.has("@remix-run/dev") || pkg.has("@react-router/dev"):
 		base.Framework = FrameworkRemix
 		base.StartCommand = "npm start"
 		base.Notes = append(base.Notes, "Remix / React Router framework detected.")
+		base.container("Remix runs as a container.")
 		return base
 
 	case pkg.has("astro"):
 		if pkg.has("@astrojs/node") {
 			base.Framework = FrameworkAstro
 			base.StartCommand = "node ./dist/server/entry.mjs"
+			base.container("Astro with the Node adapter renders on a server, so this app runs as a container.")
 			return base
 		}
-		return staticPlan(FrameworkAstro, "dist", "Astro static site detected.")
+		p := staticPlan(FrameworkAstro, "dist", "Astro static site detected.")
+		p.static(domain.StaticModePages, "Astro builds static files; nothing runs.")
+		return p
 
 	case pkg.has("vite"):
 		// Vite without a server framework is a static SPA. This is the case
 		// a designer's `npm create vite` app lands in.
-		return staticPlan(FrameworkVite, "dist", "Vite app detected; building with `npm run build` and serving dist/ with nginx.")
+		p := staticPlan(FrameworkVite, "dist", "Vite app detected; building with `npm run build` and serving dist/.")
+		p.static(domain.StaticModeSPA, "Vite builds static files; nothing runs.")
+		return p
 
 	case pkg.has("react-scripts"):
-		return staticPlan(FrameworkCRA, "build", "Create React App detected; serving build/ with nginx.")
+		p := staticPlan(FrameworkCRA, "build", "Create React App detected; serving build/.")
+		p.static(domain.StaticModeSPA, "Create React App builds static files; nothing runs.")
+		return p
 	}
 
 	// Generic Node server (express, fastify, hono, ...).
@@ -223,6 +284,7 @@ func detectNode(root fs.FS) Plan {
 		base.Notes = append(base.Notes, "No `start` script found; set a start command or the deploy will fail health checks.")
 	}
 	base.Notes = append(base.Notes, "Node project detected. The app must listen on $PORT.")
+	base.container("A Node server runs as a container.")
 	return base
 }
 

@@ -3,9 +3,9 @@ package stacks
 import (
 	"fmt"
 
-	"runway/infra/internal/config"
-	iconst "runway/infra/internal/constructs"
-	"runway/infra/internal/outputs"
+	"airstrip/infra/internal/config"
+	iconst "airstrip/infra/internal/constructs"
+	"airstrip/infra/internal/outputs"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
@@ -31,10 +31,10 @@ type DataStack struct {
 
 // NewDataStack creates the one shared Postgres instance.
 //
-// The control plane owns the "runway" database on it. Every app that asks for
+// The control plane owns the "{platform}" database on it. Every app that asks for
 // a database gets its own DATABASE and its own ROLE on this instance,
 // provisioned by the control plane at request time, and the resulting URL is
-// written to /runway/{stage}/apps/{app}/DATABASE_URL as a SecureString.
+// written to /{platform}/{stage}/apps/{app}/DATABASE_URL as a SecureString.
 // Nothing here is reachable from outside the VPC.
 //
 // There is deliberately no Redis: if an app ever needs one the control plane

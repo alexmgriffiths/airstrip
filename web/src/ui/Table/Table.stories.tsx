@@ -50,8 +50,8 @@ export const KeyValues: Story = {
     <div style={{ maxWidth: 520 }}>
       <KeyValue
         items={[
-          { key: 'Repository', value: <span className="mono">fufild/sandbox-echo</span> },
-          { key: 'Address', value: <span className="mono">echo.sandbox.fufild.com</span> },
+          { key: 'Repository', value: <span className="mono">acme/echo</span> },
+          { key: 'Address', value: <span className="mono">echo-7f3k.airstrip.test</span> },
           { key: 'Build', value: 'Auto-detect · Next.js' },
           {
             key: 'Add-ons',

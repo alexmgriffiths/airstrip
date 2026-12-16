@@ -1,33 +1,32 @@
-import { useState } from 'react'
 import type { Deployment, ScanFinding } from '../api/types'
+import { ConfirmButton } from '../ui/Actions/ConfirmButton'
 import { Button } from '../ui/Button/Button'
 import { Chip } from '../ui/Chip/Chip'
 import { Notice } from '../ui/Feedback/Feedback'
-import { Input } from '../ui/Form/Input'
 import './ScanReport.css'
 
 /**
  * What the security scan found, in plain words: a headline, then one row per
- * finding with what to update and how. Admins get an "Allow" per
- * vulnerability (never per secret) that lets the next build through; members
- * are told who can do that. Pure: the page decides whether allowing is
- * possible and what happens after.
+ * finding with what to update and how. A workspace owner or admin can deploy
+ * one blocked deployment anyway. Pure: the page decides what is possible and
+ * what happens after.
  */
 export function ScanReport({
   deployment,
-  onAllow,
   onRetry,
+  onOverride,
 }: {
   deployment: Deployment
-  /** Present for admins only: allow this id everywhere, then the caller usually offers a rebuild. */
-  onAllow?: (finding: ScanFinding, note: string) => Promise<void>
-  /** Rebuild the same commit now, once every blocking finding is fixed or allowed. */
+  /** Rebuild the same commit now, once every blocking finding is fixed. */
   onRetry?: () => void
+  /** Present for workspace owners and admins on a blocked deployment: deploy it anyway. */
+  onOverride?: () => Promise<void>
 }) {
   const findings = deployment.scanFindings ?? []
   if (findings.length === 0 && !deployment.scanSummary) return null
-  const blocked = deployment.scanPassed === false && deployment.buildStatus === 'failed'
-  const blocking = findings.filter((f) => !f.allowed)
+  const blocked = deployment.scanBlocked !== '' || (deployment.scanPassed === false && deployment.buildStatus === 'failed')
+  const overrideQuestion =
+    deployment.scanBlocked === 'secrets' ? 'Deploy with the secret finding?' : 'Deploy with these vulnerabilities?'
   // Failed in the scan-or-push step with nothing read back: say where to look, no more.
   if (blocked && findings.length === 0) {
     return (
@@ -39,36 +38,33 @@ export function ScanReport({
   return (
     <div className="scan stack">
       <Notice tone={blocked ? 'error' : 'warn'}>
-        <b>{blocked ? 'Blocked by the security scan.' : 'Security scan passed with allowed findings.'}</b> {deployment.scanSummary}
-        {blocked && !onAllow && blocking.some((f) => f.kind === 'vuln') && (
-          <>
-            {' '}
-            If a finding does not apply to this app, an admin can allow it under Admin → Allowed vulnerabilities; mention the id shown below.
-          </>
-        )}
+        <b>{blocked ? 'Blocked by the security scan.' : 'The security scan reported findings.'}</b> {deployment.scanSummary}
       </Notice>
       <ul className="scan__list">
         {findings.map((f) => (
-          <FindingRow key={`${f.kind}:${f.id}:${f.package}:${f.path}`} finding={f} onAllow={onAllow} />
+          <FindingRow key={`${f.kind}:${f.id}:${f.package}:${f.path}`} finding={f} />
         ))}
       </ul>
-      {blocked && onRetry && (
-        <div className="row">
-          <Button size="sm" variant="secondary" onClick={onRetry}>
-            Build again
-          </Button>
-          <span className="small dim">Once the fixes are pushed, or the findings allowed, the same commit can be rebuilt.</span>
+      {!blocked && findings.length > 0 && <p className="small dim">These were reported; the deployment went live.</p>}
+      {blocked && (onRetry || onOverride) && (
+        <div className="row row--wrap">
+          {onRetry && (
+            <Button size="sm" variant="secondary" onClick={onRetry}>
+              Build again
+            </Button>
+          )}
+          {onOverride && <ConfirmButton label="Deploy anyway" question={overrideQuestion} onConfirm={onOverride} />}
+          <span className="small dim">
+            Once the fixes are pushed, the same commit can be rebuilt.
+            {onOverride && ' Deploying anyway puts this build live with the findings above.'}
+          </span>
         </div>
       )}
     </div>
   )
 }
 
-function FindingRow({ finding: f, onAllow }: { finding: ScanFinding; onAllow?: (finding: ScanFinding, note: string) => Promise<void> }) {
-  const [asking, setAsking] = useState(false)
-  const [note, setNote] = useState('')
-  const [busy, setBusy] = useState(false)
-  const canAllow = !!onAllow && f.kind === 'vuln' && !f.allowed
+function FindingRow({ finding: f }: { finding: ScanFinding }) {
   const what =
     f.kind === 'secret' ? (
       <>
@@ -87,9 +83,9 @@ function FindingRow({ finding: f, onAllow }: { finding: ScanFinding; onAllow?: (
       </>
     )
   return (
-    <li className={`scan__item${f.allowed ? ' is-allowed' : ''}`}>
+    <li className="scan__item">
       <div className="scan__head row row--wrap">
-        <Chip tone={f.allowed ? 'neutral' : f.severity === 'CRITICAL' ? 'bad' : 'warn'}>{f.allowed ? 'allowed' : f.severity.toLowerCase()}</Chip>
+        <Chip tone={f.severity === 'CRITICAL' ? 'bad' : 'warn'}>{f.severity.toLowerCase()}</Chip>
         <span className="scan__what">{what}</span>
         <span className="scan__id small">
           {f.url ? (
@@ -105,34 +101,6 @@ function FindingRow({ finding: f, onAllow }: { finding: ScanFinding; onAllow?: (
       <p className="scan__advice small">
         <Advice text={f.advice} />
       </p>
-      {canAllow && !asking && (
-        <div>
-          <Button size="sm" variant="ghost" onClick={() => setAsking(true)}>
-            Allow {f.id} on every app
-          </Button>
-        </div>
-      )}
-      {canAllow && asking && (
-        <form
-          className="row row--wrap scan__allow"
-          onSubmit={(e) => {
-            e.preventDefault()
-            setBusy(true)
-            void onAllow!(f, note.trim()).finally(() => {
-              setBusy(false)
-              setAsking(false)
-            })
-          }}
-        >
-          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why it does not apply (kept in the audit log)" required style={{ width: 320 }} autoFocus />
-          <Button type="submit" size="sm" variant="primary" loading={busy} disabled={!note.trim()}>
-            Allow
-          </Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => setAsking(false)} disabled={busy}>
-            Cancel
-          </Button>
-        </form>
-      )}
     </li>
   )
 }

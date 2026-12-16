@@ -1,19 +1,39 @@
-# CodeBuild spec for one Runway build.
+# CodeBuild spec for one platform build.
 #
 # The control plane starts a build with these environment variable overrides:
-#   REPO_FULL_NAME     fufild/some-app
+#   REPO_FULL_NAME     org/some-app
 #   COMMIT_SHA         full sha to build
 #   ROOT_DIR           subdirectory to build ("" = repo root)
 #   BUILDER            dockerfile | buildpacks | static
 #   BUILD_COMMAND      informational; buildpacks run scripts via BP_* env
 #   START_COMMAND      written to a Procfile if non-empty (buildpacks only)
-#   IMAGE_REPO         {account}.dkr.ecr.{region}.amazonaws.com/runway/{app}
+#   IMAGE_REPO         {account}.dkr.ecr.{region}.amazonaws.com/{platform}/{app}
+#   APP_SLUG           the app, keyed into the buildpack layer cache
+#   PLATFORM           the platform slug, set on the CodeBuild project by the
+#                      build stack; names the ECR mirror ({platform}/mirror)
 #   BP_*               any buildpack configuration from the detect plan
 #   GITHUB_TOKEN       short-lived installation token, passed as a
 #                      *secrets-manager / parameter-store* env, never plaintext
+#   SCAN_VULNERABILITIES  warn | block, the workspace's policy (default warn)
+#   SCAN_SECRETS          warn | block, the workspace's policy (default block)
+#   RUNTIME            static | serverless | container: which build path
+#                      (docs/adr/0001). Static and serverless builds produce
+#                      files, not an image, uploaded to the sites bucket:
+#   SITES_BUCKET       the bucket; ARTIFACT_KEY the {slug}/{sha} prefix
+#   OUTPUT_DIR         static: the built folder (dist, build, out, .)
+#   STATIC_MODE        static: spa | pages, kept in the manifest
+#   ADAPTER            serverless: opennext | nitro
+#   PLATFORM_FILES     s3:// prefix the build stack keeps the platform's
+#                      function wrappers under (set on the project)
+#
+# Every path ends the same way: SCAN_FINDING / SCAN_VERDICT lines for the
+# control plane, then one BUILD_OUTPUT {"line": "..."} line saying what was
+# produced.
 #
 # Exit non-zero on any failure: the control plane reads the CodeBuild status.
-# The Trivy gate is not optional; a HIGH/CRITICAL finding fails the build.
+# The Trivy scan is not optional; whether a finding fails the build is the
+# workspace's decision, passed in per class as SCAN_VULNERABILITIES and
+# SCAN_SECRETS. Every finding is reported either way.
 
 version: 0.2
 
@@ -35,23 +55,46 @@ env:
     PAKETO_BUILDER: "paketo-builder-jammy-base"
     PAKETO_RUN: "paketo-run-jammy-base"
     IMAGE_PORT: "8080"
+    # The serverless adapters, pinned per platform release; the Next.js
+    # sample is the gate for moving them.
+    OPENNEXT_VERSION: "^3.5"
+    TRIVY_CACHE_DIR: "/trivy-cache"
 
 phases:
   install:
+    runtime-versions:
+      nodejs: 20
     commands:
       - |
         set -euo pipefail
-        echo "installing pack ${PACK_VERSION} and trivy ${TRIVY_VERSION}"
-        curl -fsSL "https://github.com/buildpacks/pack/releases/download/v${PACK_VERSION}/pack-v${PACK_VERSION}-linux.tgz" | tar -C /usr/local/bin -xz pack
+        echo "installing trivy ${TRIVY_VERSION}"
         curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | tar -C /usr/local/bin -xz trivy
-        pack version && trivy --version
+        if [[ "${RUNTIME:-container}" == container ]]; then
+          echo "installing pack ${PACK_VERSION}"
+          curl -fsSL "https://github.com/buildpacks/pack/releases/download/v${PACK_VERSION}/pack-v${PACK_VERSION}-linux.tgz" | tar -C /usr/local/bin -xz pack
+          pack version
+        fi
+        trivy --version
+        # Trivy's vulnerability database, cached in the build cache bucket
+        # so a build does not download it every time.
+        mkdir -p "${TRIVY_CACHE_DIR}"
+        if [[ -n "${BUILD_CACHE_BUCKET:-}" ]]; then
+          aws s3 sync "s3://${BUILD_CACHE_BUCKET}/${APP_SLUG}/v2/trivy/" "${TRIVY_CACHE_DIR}" --quiet --no-progress || echo "trivy cache: none yet"
+        fi
+        trivy image --cache-dir "${TRIVY_CACHE_DIR}" --download-db-only >/dev/null 2>&1 || true
+        if [[ -n "${BUILD_CACHE_BUCKET:-}" ]]; then
+          aws s3 sync "${TRIVY_CACHE_DIR}" "s3://${BUILD_CACHE_BUCKET}/${APP_SLUG}/v2/trivy/" --quiet --no-progress || true
+        fi
 
   pre_build:
     commands:
       - |
         set -euo pipefail
         : "${REPO_FULL_NAME:?}" "${COMMIT_SHA:?}" "${BUILDER:?}" "${IMAGE_REPO:?}" "${GITHUB_TOKEN:?}"
-        aws ecr get-login-password | docker login --username AWS --password-stdin "${IMAGE_REPO%%/*}"
+        # Only an image build talks to the registry.
+        if [[ "${RUNTIME:-container}" == container ]]; then
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${IMAGE_REPO%%/*}"
+        fi
 
         # Shallow clone at the exact commit. The token is scoped to this
         # installation and expires in an hour; it never touches the image.
@@ -64,7 +107,7 @@ phases:
         cd ..
 
         export CONTEXT="src/${ROOT_DIR:-}"
-        export IMAGE_TAG="${IMAGE_REPO}:${COMMIT_SHA}"
+        export IMAGE_TAG="${IMAGE_REPO}:${BUILD_KEY:-${COMMIT_SHA}}"
         echo "context=${CONTEXT} image=${IMAGE_TAG} builder=${BUILDER}"
 
         # The RDS certificate bundle rides along in the app directory, so an
@@ -72,48 +115,201 @@ phases:
         # pg checks the chain and has no RDS root by default). The task
         # definition points NODE_EXTRA_CA_CERTS at it. Public certificates,
         # fetched over TLS from AWS's trust store.
-        mkdir -p "${CONTEXT}/.runway"
-        curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o "${CONTEXT}/.runway/rds-global-bundle.pem"
-        grep -c "BEGIN CERTIFICATE" "${CONTEXT}/.runway/rds-global-bundle.pem" | sed 's/^/rds ca certificates: /'
+        mkdir -p "${CONTEXT}/.platform"
+        curl -fsSL https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o "${CONTEXT}/.platform/rds-global-bundle.pem"
+        # The connection pooler's private CA joins the bundle, so DATABASE_URL
+        # (which points at the pooler) verifies with the same setting.
+        if [ -n "${POOLER_CA_PARAM:-}" ]; then
+          POOLER_CA="$(aws ssm get-parameter --name "$POOLER_CA_PARAM" --with-decryption --query Parameter.Value --output text 2>/dev/null || true)"
+          case "$POOLER_CA" in *"BEGIN CERTIFICATE"*) printf '\n%s\n' "$POOLER_CA" >> "${CONTEXT}/.platform/rds-global-bundle.pem" ;; esac
+        fi
+        grep -c "BEGIN CERTIFICATE" "${CONTEXT}/.platform/rds-global-bundle.pem" | sed 's/^/ca certificates in the bundle: /'
 
   build:
     commands:
       - |
         set -euo pipefail
         export CONTEXT="src/${ROOT_DIR:-}"
-        export IMAGE_TAG="${IMAGE_REPO}:${COMMIT_SHA}"
+        export IMAGE_TAG="${IMAGE_REPO}:${BUILD_KEY:-${COMMIT_SHA}}"
+
+        # --- files, not an image (static and serverless) ----------------------
+        # Dependencies by lockfile, the framework's build, then the output is
+        # normalized and uploaded under the commit's prefix. No pack, no
+        # docker, no push: the control plane publishes the prefix.
+        #
+        # The build's time budget is the framework's own build: everything
+        # else here is cached, skipped or overlapped.
+        #   - node_modules come back from the build cache bucket as one
+        #     archive keyed by the lockfile (what Vercel and Netlify do), so
+        #     an unchanged lockfile costs one download, not an install;
+        #     the framework's incremental cache (.next/cache) rides along.
+        #   - the vulnerability and secret scan of the source runs in the
+        #     background while dependencies install and the framework
+        #     builds; only the output is scanned afterwards (secrets), and
+        #     the two reports are merged for the gate.
+        CACHE_PREFIX="s3://${BUILD_CACHE_BUCKET:-}/${APP_SLUG:-app}/v2"
+        lock_key() { # the lockfile's hash, or "" without one
+          local f
+          for f in pnpm-lock.yaml yarn.lock package-lock.json; do
+            [[ -f "$f" ]] && { sha256sum "$f" | cut -c1-16; return 0; }
+          done
+          echo ""
+        }
+        DEPS_HIT=0
+        restore_deps() { # in the app directory
+          [[ -n "${BUILD_CACHE_BUCKET:-}" ]] || return 0
+          local key; key="$(lock_key)"
+          if [[ -n "$key" ]] && aws s3 cp "${CACHE_PREFIX}/deps-${key}.tar" /tmp/deps.tar --quiet 2>/dev/null; then
+            tar -xf /tmp/deps.tar && DEPS_HIT=1 && echo "dependency cache: restored ($(du -sh node_modules 2>/dev/null | cut -f1))"
+          else
+            echo "dependency cache: none for this lockfile"
+          fi
+          if aws s3 cp "${CACHE_PREFIX}/framework.tar" /tmp/framework.tar --quiet 2>/dev/null; then
+            tar -xf /tmp/framework.tar && echo "framework cache: restored"
+          fi
+          return 0
+        }
+        save_deps() { # in the app directory; the archive is uncompressed on purpose (gzip would cost more than the upload saves)
+          [[ -n "${BUILD_CACHE_BUCKET:-}" ]] || return 0
+          local key; key="$(lock_key)"
+          if [[ "${DEPS_HIT}" != 1 && -n "$key" && -d node_modules ]]; then
+            tar -cf /tmp/deps.tar node_modules && aws s3 cp /tmp/deps.tar "${CACHE_PREFIX}/deps-${key}.tar" --quiet && echo "dependency cache: saved" || echo "dependency cache: not saved"
+          fi
+          local fw=()
+          [[ -d .next/cache ]] && fw+=(.next/cache)
+          if [[ ${#fw[@]} -gt 0 ]]; then
+            tar -cf /tmp/framework.tar "${fw[@]}" && aws s3 cp /tmp/framework.tar "${CACHE_PREFIX}/framework.tar" --quiet && echo "framework cache: saved" || echo "framework cache: not saved"
+          fi
+          return 0
+        }
+        run_app() {
+          node -e 'const {spawnSync}=require("node:child_process"); const env={...process.env,...Object.fromEntries(Object.entries(process.env).filter(([k])=>k.startsWith("APP_BUILD_VAR_")).map(([k,v])=>[k.slice(14),v]))}; for(const k of Object.keys(env))if(k.startsWith("APP_BUILD_VAR_"))delete env[k]; delete env.GITHUB_TOKEN; const r=spawnSync(process.argv[1],process.argv.slice(2),{env,stdio:"inherit"}); process.exit(r.status??1)' -- "$@"
+        }
+        node_install() {
+          if [[ -f pnpm-lock.yaml ]]; then corepack enable >/dev/null 2>&1 || true; run_app corepack pnpm install --frozen-lockfile --prefer-offline
+          elif [[ -f yarn.lock ]]; then corepack enable >/dev/null 2>&1 || true; run_app corepack yarn install --frozen-lockfile
+          elif [[ -f package-lock.json ]]; then
+            # npm ci empties node_modules first; with a restored cache, npm
+            # install against the lockfile keeps what is already right.
+            if [[ "${DEPS_HIT}" == 1 ]]; then run_app npm install --no-audit --no-fund --prefer-offline; else run_app npm ci --no-audit --no-fund; fi
+          elif [[ -f package.json ]]; then run_app npm install --no-audit --no-fund
+          fi
+        }
+        # The source scan, in the background: vulnerabilities from the
+        # lockfiles and secrets in the tree, never node_modules or outputs.
+        scan_source() {
+          trivy fs --cache-dir "${TRIVY_CACHE_DIR}" --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
+            --scanners vuln,secret --format json --output /tmp/scan-src.json \
+            --skip-dirs node_modules --skip-dirs .open-next --skip-dirs .output --skip-dirs .next --skip-dirs dist --skip-dirs build --skip-dirs out "${CONTEXT}" >/tmp/scan-src.log 2>&1
+        }
+        if [[ "${RUNTIME:-container}" == static ]]; then
+          : "${SITES_BUCKET:?}" "${ARTIFACT_KEY:?}"
+          scan_source & SCAN_PID=$!
+          pushd "${CONTEXT}" >/dev/null
+          if [[ -f package.json ]]; then
+            restore_deps
+            node_install
+            if [[ -n "${BUILD_COMMAND:-}" ]]; then run_app sh -c "${BUILD_COMMAND}"
+            elif node -e 'process.exit(require("./package.json").scripts?.build ? 0 : 1)'; then run_app npm run build; fi
+            save_deps
+          fi
+          OUT="${OUTPUT_DIR:-.}"
+          [[ -d "${OUT}" ]] || { echo "output folder ${OUT} does not exist after the build" >&2; exit 2; }
+          # Pages mode: /about resolves to /about/index.html, so a framework
+          # that wrote about.html gets a copy where the edge looks.
+          if [[ "${STATIC_MODE:-spa}" == pages ]]; then
+            find "${OUT}" -name '*.html' ! -name 'index.html' -not -path '*/node_modules/*' | while read -r f; do
+              d="${f%.html}"; mkdir -p "${d}"; cp "${f}" "${d}/index.html"
+            done
+          fi
+          popd >/dev/null
+          echo "${CONTEXT}/${OUT}" > /tmp/static-out
+          wait "${SCAN_PID}" || { cat /tmp/scan-src.log; echo "the security scan could not run" >&2; exit 1; }
+          exit 0
+        fi
+        if [[ "${RUNTIME:-container}" == serverless ]]; then
+          : "${SITES_BUCKET:?}" "${ARTIFACT_KEY:?}" "${ADAPTER:?}"
+          scan_source & SCAN_PID=$!
+          pushd "${CONTEXT}" >/dev/null
+          restore_deps
+          node_install
+          mkdir -p /tmp/functions /tmp/assets
+          case "${ADAPTER}" in
+            opennext)
+              [[ -f open-next.config.ts || -f open-next.config.js ]] || aws s3 cp "${PLATFORM_FILES}/open-next.config.ts" open-next.config.ts --quiet
+              run_app npx --yes "@opennextjs/aws@${OPENNEXT_VERSION}" build
+              cp -R .open-next/assets/. /tmp/assets/
+              if [[ -d .open-next/cache ]]; then mkdir -p /tmp/isr-cache; cp -R .open-next/cache/. /tmp/isr-cache/; fi
+              # OpenNext's own warmer is not packaged: the platform's
+              # warmer below works the same for every adapter.
+              for pair in "server:server-functions/default" "image:image-optimization-function" "revalidation:revalidation-function"; do
+                kind="${pair%%:*}"; dir=".open-next/${pair##*:}"
+                [[ -d "${dir}" ]] || continue
+                mkdir -p "/tmp/functions/${kind}"; cp -R "${dir}/." "/tmp/functions/${kind}/"
+              done
+              [[ -f .open-next/dynamodb-provider/dynamodb-cache.json ]] && cp .open-next/dynamodb-provider/dynamodb-cache.json /tmp/functions/dynamodb-cache.json
+              ;;
+            nitro)
+              NITRO_PRESET=aws-lambda run_app npx --yes nuxi build
+              cp -R .output/public/. /tmp/assets/
+              mkdir -p /tmp/functions/server; cp -R .output/server/. /tmp/functions/server/
+              ;;
+            *) echo "unknown ADAPTER=${ADAPTER}" >&2; exit 2 ;;
+          esac
+          save_deps
+          popd >/dev/null
+          wait "${SCAN_PID}" || { cat /tmp/scan-src.log; echo "the security scan could not run" >&2; exit 1; }
+          # The platform's warmer, packaged by every build so a tier change
+          # can reuse the build: only a reliable-tier stack creates the function.
+          mkdir -p /tmp/functions/warmer
+          aws s3 cp "${PLATFORM_FILES}/platform-warmer.mjs" /tmp/functions/warmer/index.mjs --quiet
+          # The platform's wrapper on every function: variables from SSM at
+          # cold start, the edge's origin check, the RDS bundle for TLS.
+          for dir in /tmp/functions/*/; do
+            aws s3 cp "${PLATFORM_FILES}/platform.mjs" "${dir}platform.mjs" --quiet
+            aws s3 cp "${PLATFORM_FILES}/platform-init.mjs" "${dir}platform-init.mjs" --quiet
+            aws s3 cp "${PLATFORM_FILES}/platform-revalidation.mjs" "${dir}platform-revalidation.mjs" --quiet
+            mkdir -p "${dir}.platform"; cp "${CONTEXT}/.platform/rds-global-bundle.pem" "${dir}.platform/"
+          done
+          exit 0
+        fi
 
         case "${BUILDER}" in
           dockerfile)
-            docker build --pull -t "${IMAGE_TAG}" "${CONTEXT}"
+            DOCKER_ENV_ARGS=()
+            while IFS= read -r -d '' value; do DOCKER_ENV_ARGS+=(--secret "id=${value},env=${value}"); case "$value" in VITE_*|NEXT_PUBLIC_*|PUBLIC_*) DOCKER_ENV_ARGS+=(--build-arg "$value");; esac; done < <(node -e 'for(const [k,v] of Object.entries(Object.fromEntries(Object.entries(process.env).filter(([k])=>k.startsWith("APP_BUILD_VAR_")).map(([k,v])=>[k.slice(14),v])))) process.stdout.write(k+"\0")')
+            run_app docker build --pull "${DOCKER_ENV_ARGS[@]}" -t "${IMAGE_TAG}" "${CONTEXT}"
             ;;
           buildpacks|static)
             # Procfile is the portable way to hand a start command to CNB.
             if [[ "${BUILDER}" == buildpacks && -n "${START_COMMAND:-}" && ! -f "${CONTEXT}/Procfile" ]]; then
               printf 'web: %s\n' "${START_COMMAND}" > "${CONTEXT}/Procfile"
             fi
-            MIRROR="${IMAGE_REPO%%/*}/runway/mirror"
+            MIRROR="${IMAGE_REPO%%/*}/${PLATFORM}/mirror"
             BUILDER_IMAGE="${MIRROR}:${HEROKU_BUILDER}"
             RUN_IMAGE="${MIRROR}:${HEROKU_RUN}"
             PACK_ENV_ARGS=()
+            # Values are passed as arguments, never shell-expanded or printed.
+            while IFS= read -r -d '' value; do PACK_ENV_ARGS+=(--env "$value"); done < <(node -e 'for(const [k,v] of Object.entries(Object.fromEntries(Object.entries(process.env).filter(([k])=>k.startsWith("APP_BUILD_VAR_")).map(([k,v])=>[k.slice(14),v])))) process.stdout.write(k+"="+v+"\0")')
+
             if [[ "${BUILDER}" == static ]]; then
               BUILDER_IMAGE="${MIRROR}:${PAKETO_BUILDER}"
               RUN_IMAGE="${MIRROR}:${PAKETO_RUN}"
               # Paketo's npm buildpack sets NODE_ENV=development for the build step;
               # Next's static export (and others) fail under it. Pin production.
               PACK_ENV_ARGS+=(--env "NODE_ENV=production")
-              # Forward every BP_* variable the control plane set.
-              while IFS='=' read -r k v; do
-                [[ "$k" == BP_* ]] && PACK_ENV_ARGS+=(--env "$k=$v")
-              done < <(env)
             fi
+            # Forward every BP_* variable the control plane set.
+            while IFS='=' read -r k v; do
+              [[ "$k" == BP_* ]] && PACK_ENV_ARGS+=(--env "$k=$v")
+            done < <(env)
             # The buildpacks' layer cache (installed node_modules, the npm
             # cache) lives in S3 per app: restored before the build, saved
             # after a successful one. A cold cache only means a slower build.
-            CACHE_DIR=/pack-cache/${RUNWAY_APP:-app}
+            CACHE_DIR=/pack-cache/${APP_SLUG:-app}
             mkdir -p "${CACHE_DIR}"
             if [[ -n "${BUILD_CACHE_BUCKET:-}" ]]; then
-              aws s3 sync "s3://${BUILD_CACHE_BUCKET}/${RUNWAY_APP:-app}/" "${CACHE_DIR}" --quiet --no-progress || echo "build cache: none yet"
+              aws s3 sync "s3://${BUILD_CACHE_BUCKET}/${APP_SLUG:-app}/v2/pack/" "${CACHE_DIR}" --quiet --no-progress || echo "build cache: none yet"
               echo "build cache: $(du -sh "${CACHE_DIR}" | cut -f1) restored"
             fi
             pack build "${IMAGE_TAG}" \
@@ -126,7 +322,7 @@ phases:
               --env "PORT=${IMAGE_PORT}" \
               "${PACK_ENV_ARGS[@]}"
             if [[ -n "${BUILD_CACHE_BUCKET:-}" ]]; then
-              aws s3 sync "${CACHE_DIR}" "s3://${BUILD_CACHE_BUCKET}/${RUNWAY_APP:-app}/" --delete --quiet --no-progress || echo "build cache: not saved"
+              aws s3 sync "${CACHE_DIR}" "s3://${BUILD_CACHE_BUCKET}/${APP_SLUG:-app}/v2/pack/" --delete --quiet --no-progress || echo "build cache: not saved"
               echo "build cache: $(du -sh "${CACHE_DIR}" | cut -f1) saved"
             fi
             ;;
@@ -143,7 +339,116 @@ phases:
         if [[ "${CODEBUILD_BUILD_SUCCEEDING:-1}" != "1" ]]; then
           echo "build phase failed; skipping scan and push"; exit 1
         fi
-        export IMAGE_TAG="${IMAGE_REPO}:${COMMIT_SHA}"
+        export IMAGE_TAG="${IMAGE_REPO}:${BUILD_KEY:-${COMMIT_SHA}}"
+        export CONTEXT="src/${ROOT_DIR:-}"
+
+        # The gate, shared by every path: findings as SCAN_FINDING lines, the
+        # verdict as SCAN_VERDICT, exit non-zero only for a blocking class.
+        gate() { # gate <scan.json>
+          local json="$1"
+          VULN_POLICY="${SCAN_VULNERABILITIES:-warn}"; SECRET_POLICY="${SCAN_SECRETS:-block}"
+          [[ "${VULN_POLICY}" == "block" ]] || VULN_POLICY="warn"
+          [[ "${SECRET_POLICY}" == "block" ]] || SECRET_POLICY="warn"
+          trivy convert --format table "${json}" || true
+          FINDINGS='
+            [ .Results[]? as $r
+              | ( $r.Vulnerabilities[]?
+                  | { kind: "vuln", id: .VulnerabilityID, package: .PkgName,
+                      path: ((.PkgPath // "") | if . == "" then $r.Target else . end),
+                      type: ($r.Type // ""), class: ($r.Class // ""),
+                      installed: (.InstalledVersion // ""), fixed: (.FixedVersion // ""),
+                      severity: (.Severity // ""), title: ((.Title // "")[:160]),
+                      url: (.PrimaryURL // ""), line: 0 } ),
+                ( $r.Secrets[]?
+                  | { kind: "secret", id: .RuleID, package: "", path: $r.Target,
+                      type: "secret", class: "secret", installed: "", fixed: "",
+                      severity: (.Severity // ""), title: ((.Title // "")[:160]),
+                      url: "", line: (.StartLine // 0) } )
+            ]'
+          jq -c "${FINDINGS} | .[:200] | .[]" "${json}" | sed 's/^/SCAN_FINDING /'
+          TOTAL=$(jq -r "${FINDINGS} | length" "${json}")
+          VULNS=$(jq -r "${FINDINGS} | map(select(.kind == \"vuln\")) | length" "${json}")
+          SECRETS=$(jq -r "${FINDINGS} | map(select(.kind == \"secret\")) | length" "${json}")
+          BLOCKING=()
+          if [[ "${SECRET_POLICY}" == "block" && "${SECRETS}" != "0" ]]; then BLOCKING+=("\"secrets\""); fi
+          if [[ "${VULN_POLICY}" == "block" && "${VULNS}" != "0" ]]; then BLOCKING+=("\"vulnerabilities\""); fi
+          BLOCKING_JSON="$(IFS=,; echo "${BLOCKING[*]:-}")"
+          echo "SCAN_VERDICT {\"total\":${TOTAL},\"vulnerabilities\":${VULNS},\"secrets\":${SECRETS},\"blocking\":[${BLOCKING_JSON}]}"
+          if [[ ${#BLOCKING[@]} -gt 0 ]]; then
+            echo "security scan stopped the build: secrets=${SECRETS}/${SECRET_POLICY} vulnerabilities=${VULNS}/${VULN_POLICY}" >&2
+            return 1
+          fi
+          [[ "${TOTAL}" == "0" ]] || echo "security scan: ${TOTAL} finding(s) reported, none of them blocking under this workspace's policy"
+        }
+        human_size() { numfmt --to=iec --suffix=B --format="%.1f" "$1" | sed 's/\([0-9]\)B$/\1 B/; s/KiB/ KB/; s/MiB/ MB/; s/GiB/ GB/'; }
+        # Never shipped, whatever the output folder is (a plain HTML site
+        # serves the repository root): the clone's metadata, the platform's
+        # certificate bundle, dependencies.
+        NEVER=(--exclude ".git/*" --exclude ".platform/*" --exclude "node_modules/*" --exclude ".env" --exclude ".env.*")
+        upload_assets() { # upload_assets <dir> <s3 prefix>
+          # HTML must revalidate; hashed asset folders never change; the rest an hour.
+          aws s3 sync "$1" "$2" --delete --quiet --no-progress --exclude "*" --include "*.html" "${NEVER[@]}" --cache-control "public, max-age=0, must-revalidate"
+          aws s3 sync "$1" "$2" --quiet --no-progress --exclude "*.html" --exclude "assets/*" --exclude "_next/static/*" --exclude "_nuxt/*" --exclude "_astro/*" "${NEVER[@]}" --cache-control "public, max-age=3600"
+          for hashed in assets _next/static _nuxt _astro; do
+            if [[ -d "$1/${hashed}" ]]; then
+              : # Immutable retention copies are owned by the publisher.
+            fi
+            [[ -d "$1/${hashed}" ]] && aws s3 sync "$1/${hashed}" "$2/${hashed}" --quiet --no-progress "${NEVER[@]}" --cache-control "public, max-age=31536000, immutable"
+          done
+          return 0
+        }
+
+
+        upload_routes() {
+          node -e 'const fs=require("node:fs"),path=require("node:path");const root=process.argv[1],files=[];function walk(dir){for(const e of fs.readdirSync(dir,{withFileTypes:true})){if([".git",".platform","node_modules"].includes(e.name)||e.name===".env"||e.name.startsWith(".env."))continue;const p=path.join(dir,e.name);if(e.isDirectory())walk(p);else if(e.isFile())files.push("/"+path.relative(root,p).split(path.sep).map(encodeURIComponent).join("/"));}}walk(root);process.stdout.write(JSON.stringify(files));' "$1" > /tmp/routes.json
+          aws s3 cp /tmp/routes.json "s3://${SITES_BUCKET}/${ARTIFACT_KEY}/routes.json" --quiet
+        }
+
+        # merge_scans <out.json> <in.json...>: one report for the gate from
+        # the background source scan and the scan of what ships.
+        merge_scans() { local out="$1"; shift; jq -s '{Results: (map(.Results // []) | add)}' "$@" > "${out}"; }
+        if [[ "${RUNTIME:-container}" == static ]]; then
+          OUT="$(cat /tmp/static-out)"
+          echo "== trivy: secrets in what ships (vulnerabilities were scanned from the source during the build) =="
+          trivy fs --cache-dir "${TRIVY_CACHE_DIR}" --exit-code 0 --scanners secret --format json --output /tmp/scan-out.json \
+            --skip-dirs node_modules --skip-dirs .git --skip-dirs .platform "${OUT}"
+          merge_scans scan.json /tmp/scan-src.json /tmp/scan-out.json
+          gate scan.json
+          upload_routes "${OUT}"
+          upload_assets "${OUT}" "s3://${SITES_BUCKET}/${ARTIFACT_KEY}/site"
+          FILES=$(find "${OUT}" -type f -not -path '*/.git/*' -not -path '*/.platform/*' -not -path '*/node_modules/*' | wc -l | tr -d ' ')
+          BYTES=$(du -sb --exclude=.git --exclude=.platform --exclude=node_modules "${OUT}" | cut -f1)
+          printf '{"runtime":"static","mode":"%s","files":%s,"bytes":%s,"commit":"%s"}\n' "${STATIC_MODE:-spa}" "${FILES}" "${BYTES}" "${COMMIT_SHA}" > manifest.json
+          aws s3 cp manifest.json "s3://${SITES_BUCKET}/${ARTIFACT_KEY}/manifest.json" --quiet
+          echo "BUILD_OUTPUT {\"line\":\"${FILES} files · $(human_size "${BYTES}")\"}"
+          printf '{"artifact":"%s","commit":"%s"}\n' "${ARTIFACT_KEY}" "${COMMIT_SHA}" > build-result.json
+          exit 0
+        fi
+        if [[ "${RUNTIME:-container}" == serverless ]]; then
+          echo "== trivy: secrets in what ships (vulnerabilities were scanned from the source during the build) =="
+          trivy fs --cache-dir "${TRIVY_CACHE_DIR}" --exit-code 0 --scanners secret --format json --output /tmp/scan-assets.json /tmp/assets
+          trivy fs --cache-dir "${TRIVY_CACHE_DIR}" --exit-code 0 --scanners secret --format json --output /tmp/scan-fns.json --skip-dirs node_modules /tmp/functions
+          merge_scans scan.json /tmp/scan-src.json /tmp/scan-assets.json /tmp/scan-fns.json
+          gate scan.json
+          upload_routes /tmp/assets
+          upload_assets /tmp/assets "s3://${SITES_BUCKET}/${ARTIFACT_KEY}/assets"
+          SIZES=""
+          for dir in /tmp/functions/*/; do
+            kind="$(basename "${dir}")"
+            (cd "${dir}" && zip -qr "/tmp/${kind}.zip" .)
+            aws s3 cp "/tmp/${kind}.zip" "s3://${SITES_BUCKET}/${ARTIFACT_KEY}/functions/${kind}.zip" --quiet
+            SIZES="${SIZES}${SIZES:+ · }${kind} $(human_size "$(stat -c %s "/tmp/${kind}.zip")")"
+          done
+          if [[ -d /tmp/isr-cache ]]; then aws s3 sync /tmp/isr-cache "s3://${SITES_BUCKET}/${ARTIFACT_KEY}/cache" --quiet --no-progress; fi
+          [[ -f /tmp/functions/dynamodb-cache.json ]] && aws s3 cp /tmp/functions/dynamodb-cache.json "s3://${SITES_BUCKET}/${ARTIFACT_KEY}/dynamodb-cache.json" --quiet
+          AFILES=$(find /tmp/assets -type f | wc -l | tr -d ' ')
+          ABYTES=$(du -sb /tmp/assets | cut -f1)
+          printf '{"runtime":"serverless","adapter":"%s","assets":{"files":%s,"bytes":%s},"commit":"%s"}\n' "${ADAPTER}" "${AFILES}" "${ABYTES}" "${COMMIT_SHA}" > manifest.json
+          aws s3 cp manifest.json "s3://${SITES_BUCKET}/${ARTIFACT_KEY}/manifest.json" --quiet
+          echo "BUILD_OUTPUT {\"line\":\"${SIZES} · assets ${AFILES} files, $(human_size "${ABYTES}")\"}"
+          printf '{"artifact":"%s","commit":"%s"}\n' "${ARTIFACT_KEY}" "${COMMIT_SHA}" > build-result.json
+          exit 0
+        fi
 
         # Two scans. The first is a full report of everything HIGH/CRITICAL
         # with a fix available, including the builder's own toolchain layers
@@ -154,52 +459,21 @@ phases:
         # are the platform's responsibility, not the user's, so they are
         # reported rather than blocked.
         echo "== trivy: full report (informational) =="
-        trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
+        trivy image --cache-dir "${TRIVY_CACHE_DIR}" --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
           --scanners vuln,secret --format table "${IMAGE_TAG}" || true
-
-        echo "== trivy: gate (HIGH/CRITICAL in app code, app dependencies, or OS packages fail the build) =="
-        # The gate scans once to JSON, prints the table from it, then decides.
-        # Every finding is echoed as one RUNWAY_FINDING line and the verdict as
-        # one RUNWAY_SCAN line: the control plane reads those back from the log
-        # and explains them in plain words on the deployment. TRIVY_ALLOW is
-        # the admins' allow list (vulnerability ids separated by spaces); an
-        # allowed finding is reported, not blocking. Secrets are never allowed.
-        trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
+        echo "== trivy: gate (HIGH/CRITICAL in app code, app dependencies, or OS packages; vulnerabilities=${SCAN_VULNERABILITIES:-warn} secrets=${SCAN_SECRETS:-block}) =="
+        trivy image --cache-dir "${TRIVY_CACHE_DIR}" --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 \
           --scanners vuln,secret --format json --output scan.json \
           --skip-dirs /layers --skip-dirs layers \
           --skip-files '/etc/ssh/ssh_host_*_key' \
           "${IMAGE_TAG}"
-        trivy convert --format table scan.json || true
-        FINDINGS='
-          def allowed: . as $id | ($allow | index(" " + $id + " ")) != null;
-          [ .Results[]? as $r
-            | ( $r.Vulnerabilities[]?
-                | { kind: "vuln", id: .VulnerabilityID, package: .PkgName,
-                    path: ((.PkgPath // "") | if . == "" then $r.Target else . end),
-                    type: ($r.Type // ""), class: ($r.Class // ""),
-                    installed: (.InstalledVersion // ""), fixed: (.FixedVersion // ""),
-                    severity: (.Severity // ""), title: ((.Title // "")[:160]),
-                    url: (.PrimaryURL // ""), line: 0,
-                    allowed: (.VulnerabilityID | allowed) } ),
-              ( $r.Secrets[]?
-                | { kind: "secret", id: .RuleID, package: "", path: $r.Target,
-                    type: "secret", class: "secret", installed: "", fixed: "",
-                    severity: (.Severity // ""), title: ((.Title // "")[:160]),
-                    url: "", line: (.StartLine // 0), allowed: false } )
-          ]'
-        ALLOW=" ${TRIVY_ALLOW:-} "
-        jq -c --arg allow "$ALLOW" "${FINDINGS} | .[:200] | .[]" scan.json | sed 's/^/RUNWAY_FINDING /'
-        TOTAL=$(jq -r --arg allow "$ALLOW" "${FINDINGS} | length" scan.json)
-        BLOCKED=$(jq -r --arg allow "$ALLOW" "${FINDINGS} | map(select(.allowed | not)) | length" scan.json)
-        echo "RUNWAY_SCAN {\"total\":${TOTAL},\"blocked\":${BLOCKED},\"allowed\":$((TOTAL - BLOCKED))}"
-        if [[ "${BLOCKED}" != "0" ]]; then
-          echo "security scan blocked the build: ${BLOCKED} finding(s) need a fix (or an admin's allow)" >&2
-          exit 1
-        fi
+        gate scan.json
 
         docker push "${IMAGE_TAG}"
         DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE_TAG}")"
         echo "pushed ${DIGEST}"
+        SIZE="$(docker image inspect --format='{{.Size}}' "${IMAGE_TAG}")"
+        echo "BUILD_OUTPUT {\"line\":\"image $(human_size "${SIZE}")\"}"
         printf '{"imageUri":"%s","commit":"%s"}\n' "${DIGEST}" "${COMMIT_SHA}" > build-result.json
 
 artifacts:

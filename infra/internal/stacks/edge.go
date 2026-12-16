@@ -1,9 +1,9 @@
 package stacks
 
 import (
-	"runway/infra/internal/config"
-	iconst "runway/infra/internal/constructs"
-	"runway/infra/internal/outputs"
+	"airstrip/infra/internal/config"
+	iconst "airstrip/infra/internal/constructs"
+	"airstrip/infra/internal/outputs"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awscertificatemanager"
@@ -30,7 +30,7 @@ type EdgeStack struct {
 // NewEdgeStack creates the single internet-facing ALB every app shares.
 //
 // The wildcard certificate comes from the cert stack (or CERT_ARN). Combined
-// with a wildcard CNAME in Cloudflare, a new app hostname needs zero manual
+// with a wildcard CNAME at your DNS provider, a new app hostname needs zero manual
 // steps: the control plane just adds a host-header listener rule on the
 // HTTPS listener published to SSM.
 func NewEdgeStack(scope constructs.Construct, id string, props *EdgeStackProps) *EdgeStack {
@@ -97,7 +97,7 @@ func NewEdgeStack(scope constructs.Construct, id string, props *EdgeStackProps) 
 
 	awscdk.NewCfnOutput(stack, jsii.String("AlbDnsName"), &awscdk.CfnOutputProps{
 		Value:       alb.LoadBalancerDnsName(),
-		Description: jsii.String("Point the Cloudflare wildcard CNAME *." + props.Core.BaseDomain + " at this (DNS only / gray cloud)"),
+		Description: jsii.String("Point the wildcard CNAME *." + props.Core.BaseDomain + " at this (a plain DNS record, no proxy)"),
 	})
 
 	return &EdgeStack{Stack: stack, Alb: alb, HttpsListener: httpsListener, AlbSecurityGroup: albSg}

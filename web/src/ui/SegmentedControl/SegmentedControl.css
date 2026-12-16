@@ -39,6 +39,25 @@
   background: var(--bad-soft);
   color: var(--bad);
 }
+.seg.is-disabled {
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+.seg.is-disabled .seg__item {
+  cursor: default;
+  color: var(--ink-3);
+}
+.seg.is-disabled .seg__item:hover {
+  background: transparent;
+  color: var(--ink-3);
+}
+.seg.is-disabled .seg__item.is-on {
+  background: var(--surface-3);
+  color: var(--ink-2);
+}
+.seg.is-disabled .seg__item.is-on:hover {
+  background: var(--surface-3);
+}
 .seg__item:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;

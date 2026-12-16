@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import type { AuditEvent } from '../api/types'
+import { useProduct } from '../lib/product'
 import { dateTime, relativeTime } from '../lib/time'
 import type { StatusTone } from '../ui/Status/Status'
 import { Timeline, TimelineNode } from '../ui/Timeline/Timeline'
@@ -28,20 +29,21 @@ const named: Record<string, string> = {
   'database.provision': 'added Postgres',
   'notifications.slack': 'changed the Slack channel',
   'notifications.app': 'changed deploy notifications',
-  'allowlist.add': 'allowed a repository pattern',
-  'allowlist.remove': 'removed a repository pattern',
-  'allowlist.request': 'asked for a repository to be allowed',
-  'allowlist.dismiss': 'dismissed a repository request',
-  'scan.allow': 'allowed a vulnerability id',
-  'scan.unallow': 'stopped allowing a vulnerability id',
   'app.public': 'made the app public (no sign-in)',
-  'deploy.blocked': 'had a deployment blocked by the allowlist',
+  'deploy.blocked': 'had a deployment blocked',
   'deploy.cancel': 'cancelled a deployment',
   'deploy.superseded': 'replaced a build with a newer push',
   'deploy.push_queued': 'queued a push behind the current rollout',
   'deploy.stalled': 'had a stalled stack creation cancelled',
   'storage.orphan_removed': 'removed a leftover storage bucket',
-  'user.role': 'changed a role',
+  'user.operator': 'changed operator access',
+  'workspace.create': 'created the workspace',
+  'workspace.rename': 'renamed the workspace',
+  'workspace.role': 'changed a role',
+  'workspace.remove': 'removed a member',
+  'workspace.invite': 'invited someone',
+  'workspace.uninvite': 'revoked an invite',
+  'workspace.join': 'joined the workspace',
   'app.create': 'created the app',
   'app.update': 'changed settings',
   'app.delete': 'deleted the app',
@@ -53,11 +55,11 @@ const named: Record<string, string> = {
   'job.update': 'changed a scheduled job',
   'job.delete': 'removed a scheduled job',
   'job.run': 'ran a job by hand',
-  'config.apply': 'applied runway.json',
 }
 
-/** Action names read as sentences: "db.write" becomes "ran a write query". */
-export function describe(action: string): string {
+/** Action names read as sentences: "db.write" becomes "ran a write query". `configFile` names the repo's config file ("airstrip.json"). */
+export function describe(action: string, configFile = 'the config file'): string {
+  if (action === 'config.apply') return `applied ${configFile}`
   if (named[action]) return named[action]
   const [noun, verb] = action.split('.')
   if (!verb) return action
@@ -89,6 +91,7 @@ export function summarize(detail: Record<string, unknown>): string {
 
 /** Audit events on a rail. Links the app name unless `withinApp` is set. */
 export function AuditList({ events, withinApp }: { events: AuditEvent[]; withinApp?: boolean }) {
+  const product = useProduct()
   return (
     <Timeline ariaLabel="Activity">
       {events.map((e) => {
@@ -99,7 +102,7 @@ export function AuditList({ events, withinApp }: { events: AuditEvent[]; withinA
             tone={toneFor(e.action)}
             title={
               <>
-                <span>{describe(e.action)}</span>
+                <span>{describe(e.action, `${product.slug}.json`)}</span>
                 {e.appName && !withinApp && (
                   <>
                     {' '}

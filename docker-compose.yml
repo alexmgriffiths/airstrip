@@ -1,0 +1,97 @@
+# Local backing services for frontend and telemetry work. The default
+# profile runs only Postgres, Jaeger and Flipt; the control plane runs on the
+# host (`make api`) and the UI with `cd web && npm run dev`. `--profile full`
+# adds the control plane container built from the root Dockerfile.
+#
+#   make dev-up      # docker compose up -d
+#   make dev-logs    # follow everything
+#   make dev-reset   # down -v: drops the database volume too
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: airstrip
+      POSTGRES_PASSWORD: airstrip
+    ports:
+      - "55432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d airstrip"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Jaeger v2 all-in-one: OTLP in, UI at http://localhost:16686. It keeps
+  # traces only; the control plane's metric and log exports are refused and
+  # dropped, which is expected.
+  jaeger:
+    image: jaegertracing/jaeger:2.4.0
+    ports:
+      - "16686:16686" # UI
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP (what the control plane uses)
+
+  # Flipt: feature flags with a web UI at http://localhost:8081 (API on the
+  # same port; the control plane evaluates through its OFREP endpoint). Flags
+  # live in SQLite on the flipt-data volume, so toggles survive restarts;
+  # `make dev-reset` drops them and flipt-seed re-imports dev/flags.yaml.
+  flipt:
+    image: docker.flipt.io/flipt/flipt:latest
+    ports:
+      - "8081:8080" # UI + REST + OFREP
+    environment:
+      FLIPT_AUTHENTICATION_REQUIRED: "false"
+      FLIPT_META_TELEMETRY_ENABLED: "false"
+      FLIPT_META_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - flipt-data:/var/opt/flipt
+    healthcheck:
+      test: ["CMD", "/flipt", "--help"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-shot: seeds Flipt with the registry's flags from dev/flags.yaml once
+  # it is healthy. --skip-existing keeps whatever is already there, so
+  # re-running `make dev-up` never undoes a toggle made in the UI.
+  flipt-seed:
+    image: docker.flipt.io/flipt/flipt:latest
+    entrypoint: ["/flipt"]
+    command: ["import", "--address", "http://flipt:8080", "--skip-existing", "/etc/flipt/flags.yaml"]
+    volumes:
+      - ./dev/flags.yaml:/etc/flipt/flags.yaml:ro
+    depends_on:
+      flipt:
+        condition: service_healthy
+    restart: "no"
+
+  # Optional: the control plane in a container (`docker compose --profile
+  # full up -d`). No AWS: LOCAL_AWS=0 keeps deploys off; everything else
+  # works against the three services above.
+  api:
+    profiles: ["full"]
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      STAGE: local
+      LOCAL_AWS: "0"
+      PUBLIC_URL: http://localhost:8080
+      DATABASE_URL: postgres://postgres:airstrip@postgres:5432/airstrip?sslmode=disable
+      ADMIN_DATABASE_URL: postgres://postgres:airstrip@postgres:5432/postgres?sslmode=disable
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OFREP_URL: http://flipt:8080
+      OFREP_HEADERS: X-Flipt-Namespace=default
+    depends_on:
+      postgres:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+      flipt-seed:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-data:
+  flipt-data:

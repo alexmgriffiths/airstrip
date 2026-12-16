@@ -1,0 +1,55 @@
+; Rendered by entrypoint.sh from the environment. Every app database on the
+; server is reachable through the one wildcard entry; the app's own role and
+; database name pass straight through.
+[databases]
+* = host=${PGB_DB_HOST} port=${PGB_DB_PORT}
+
+[pgbouncer]
+listen_addr = 0.0.0.0
+listen_port = 6432
+unix_socket_dir =
+pidfile = /tmp/pgbouncer.pid
+
+; Clients prove who they are with SCRAM against the verifier the control
+; plane stored in pooler.auth; the same verifier is the role's password on the
+; server, so PgBouncer logs into the server by passing the client's SCRAM
+; proof through and never holds a plaintext password.
+auth_type = scram-sha-256
+auth_file = /tmp/userlist.txt
+auth_user = ${PGB_AUTH_USER}
+auth_dbname = postgres
+auth_query = SELECT usename, passwd FROM pooler.auth WHERE usename = $1
+
+; One pool per (role, database): each app gets PGB_POOL_SIZE server
+; connections however many clients it opens, plus a small shared reserve
+; for bursts. Transaction mode returns the server connection after each
+; transaction, which is what lets a leaked client pool cost nothing.
+pool_mode = transaction
+default_pool_size = ${PGB_POOL_SIZE}
+min_pool_size = 0
+reserve_pool_size = ${PGB_RESERVE_POOL}
+reserve_pool_timeout = 3
+max_db_connections = ${PGB_POOL_SIZE}
+max_client_conn = ${PGB_MAX_CLIENT_CONN}
+server_idle_timeout = 300
+server_lifetime = 3600
+client_idle_timeout = 0
+idle_transaction_timeout = 60
+query_wait_timeout = 30
+ignore_startup_parameters = extra_float_digits,options,search_path
+
+; TLS to the server, verified against the RDS bundle baked into the image.
+server_tls_sslmode = verify-full
+server_tls_ca_file = /etc/pgbouncer/rds-ca.pem
+; TLS from apps, with the certificate the control plane issued for this
+; hostname from its private CA (the CA is in every app image's bundle).
+client_tls_sslmode = require
+client_tls_cert_file = /tmp/tls.crt
+client_tls_key_file = /tmp/tls.key
+
+admin_users = ${PGB_AUTH_USER}
+stats_users = ${PGB_AUTH_USER}
+log_connections = 0
+log_disconnections = 0
+log_pooler_errors = 1
+stats_period = 60

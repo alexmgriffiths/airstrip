@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { Deployment, ScanFinding } from '../api/types'
+import type { Deployment } from '../api/types'
 import { ScanReport } from './ScanReport'
 import { dateTime, duration, relativeTime } from '../lib/time'
 import { ConfirmButton } from '../ui/Actions/ConfirmButton'
@@ -19,6 +19,11 @@ const triggerLabel: Record<Deployment['trigger'], string> = {
 const phaseTone = (p: Deployment['buildStatus']) =>
   p === 'succeeded' ? 'ok' : p === 'failed' ? 'bad' : p === 'running' ? 'info' : 'neutral'
 
+/** Live, and the scan reported something: worth a quiet chip, not a failure. */
+const warned = (d: Deployment) => d.status === 'live' && d.scanBlocked === '' && (d.scanFindings ?? []).length > 0
+
+const scanChip = (d: Deployment) => ((d.scanFindings ?? []).length === 0 ? 'passed' : 'passed · findings reported')
+
 /**
  * The deployment history as a rail of numbered nodes. Pure: the page owns
  * the data, which node is open, and what rollback does. `renderLog` lets the
@@ -33,12 +38,12 @@ export function DeploymentTimeline({
   canRollback,
   onRollback,
   renderLog,
-  onAllowFinding,
   onRetry,
+  onOverride,
   onCancel,
 }: {
   deployments: Deployment[]
-  /** "fufild/sandbox-echo", for commit links. */
+  /** "acme/echo", for commit links. */
   repo: string
   branch: string
   open: number | null
@@ -46,10 +51,10 @@ export function DeploymentTimeline({
   canRollback: (d: Deployment) => boolean
   onRollback: (n: number) => void | Promise<void>
   renderLog: (d: Deployment) => ReactNode
-  /** Admins only: allow one vulnerability id on every app. */
-  onAllowFinding?: (d: Deployment, f: ScanFinding, note: string) => Promise<void>
   /** Rebuild the same commit after a blocked scan. */
   onRetry?: (d: Deployment) => void
+  /** Workspace owners and admins only: deploy a scan-blocked build anyway. */
+  onOverride?: (d: Deployment) => Promise<void>
   /** Stop a deployment that is building or rolling out. */
   onCancel?: (d: Deployment) => void | Promise<void>
 }) {
@@ -71,11 +76,20 @@ export function DeploymentTimeline({
               <span title={dateTime(d.startedAt)}>{relativeTime(d.startedAt)}</span>
               <span>{duration(d.startedAt, d.finishedAt)}</span>
               {d.buildStatus === 'skipped' && <span>reused image, no build</span>}
-              {d.scanPassed === false && <span style={{ color: 'var(--bad)' }}>blocked by the security scan</span>}
-              {d.scanPassed !== false && d.scanFindings?.length > 0 && <span>scan passed with allowed findings</span>}
+              {d.scanPassed === false && (
+                <span style={{ color: 'var(--bad)' }}>
+                  {d.scanBlocked === 'secrets' ? 'blocked: a secret in the repository' : 'blocked by the security scan'}
+                </span>
+              )}
+              {d.scanPassed !== false && d.scanFindings?.length > 0 && <span>scan findings reported</span>}
             </>
           }
-          aside={<Chip tone={statusTone(d.status)}>{statusLabel[d.status]}</Chip>}
+          aside={
+            <>
+              {warned(d) && <Chip tone="warn">Findings</Chip>}
+              <Chip tone={statusTone(d.status)}>{statusLabel[d.status]}</Chip>
+            </>
+          }
           open={open === d.number}
           onToggle={() => onToggle(d.number)}
         >
@@ -94,9 +108,9 @@ export function DeploymentTimeline({
                         ) : d.scanPassed === null ? (
                           <Chip>pending</Chip>
                         ) : d.scanPassed ? (
-                          <Chip tone={d.scanFindings?.length ? 'warn' : 'ok'}>{d.scanFindings?.length ? 'passed · allowed findings' : 'passed'}</Chip>
+                          <Chip tone={d.scanFindings?.length ? 'warn' : 'ok'}>{scanChip(d)}</Chip>
                         ) : (
-                          <Chip tone="bad">blocked</Chip>
+                          <Chip tone="bad">{d.scanBlocked === 'secrets' ? 'blocked · secret' : 'blocked'}</Chip>
                         ),
                     },
                     { key: 'Rollout', value: <Chip tone={phaseTone(d.rolloutStatus)}>{d.rolloutStatus}</Chip> },
@@ -118,7 +132,11 @@ export function DeploymentTimeline({
               )}
             </div>
             {(d.scanFindings?.length > 0 || d.scanSummary) && (
-              <ScanReport deployment={d} onAllow={onAllowFinding ? (f, note) => onAllowFinding(d, f, note) : undefined} onRetry={onRetry ? () => onRetry(d) : undefined} />
+              <ScanReport
+                deployment={d}
+                onRetry={onRetry ? () => onRetry(d) : undefined}
+                onOverride={onOverride && d.scanBlocked !== '' ? () => onOverride(d) : undefined}
+              />
             )}
             <div className="stack stack--sm">
               <span className="eyebrow">Build log</span>

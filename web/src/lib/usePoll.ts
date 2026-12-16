@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
+import { useProduct } from './product'
 
 type State<T> = { data: T | null; error: string | null; loading: boolean; refreshing: boolean }
 
@@ -12,6 +13,7 @@ export function usePoll<T>(
   opts: { intervalMs?: number; active?: boolean; deps?: unknown[] } = {},
 ): State<T> & { reload: () => Promise<void>; setData: (d: T) => void } {
   const { intervalMs = 10_000, active = false, deps = [] } = opts
+  const { name: productName } = useProduct()
   const [state, setState] = useState<State<T>>({ data: null, error: null, loading: true, refreshing: false })
   const fetcherRef = useRef(fetcher)
   fetcherRef.current = fetcher
@@ -24,10 +26,10 @@ export function usePoll<T>(
       if (alive.current) setState({ data, error: null, loading: false, refreshing: false })
     } catch (e) {
       if (!alive.current) return
-      const msg = e instanceof ApiError ? e.message : 'Could not reach Runway. Check your connection and try again.'
+      const msg = e instanceof ApiError ? e.message : `Could not reach ${productName}. Check your connection and try again.`
       setState((s) => ({ data: s.data, error: msg, loading: false, refreshing: false }))
     }
-  }, [])
+  }, [productName])
 
   useEffect(() => {
     alive.current = true

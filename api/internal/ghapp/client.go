@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"io"
 	"net/http"
 	"net/url"
@@ -27,16 +28,17 @@ const apiBase = "https://api.github.com"
 // Client talks to GitHub as a GitHub App: it mints app JWTs, exchanges them
 // for installation tokens, and uses those to read repositories.
 type Client struct {
-	appID      string
-	key        *rsa.PrivateKey
-	org        string
-	http       *http.Client
-	now        func() time.Time
-	baseURL    string
-	mu         sync.Mutex
-	tokens     map[int64]cachedToken
-	installID  int64
-	installURL string
+	// SettingsFile is the platform's per-repo settings file ({platform}.json),
+	// fetched by SnapshotFor alongside what detect reads.
+	SettingsFile string
+	appID        string
+	key          *rsa.PrivateKey
+	http         *http.Client
+	now          func() time.Time
+	baseURL      string
+	mu           sync.Mutex
+	tokens       map[int64]cachedToken
+	appSlug      string
 }
 
 type cachedToken struct {
@@ -47,11 +49,10 @@ type cachedToken struct {
 // New returns a client, or an error if the private key is unparseable. A
 // client with an empty app id is allowed (Configured() == false) so the
 // control plane can boot before the GitHub App exists.
-func New(appID, privateKeyPEM, org string) (*Client, error) {
+func New(appID, privateKeyPEM string) (*Client, error) {
 	c := &Client{
 		appID:   appID,
-		org:     org,
-		http:    &http.Client{Timeout: 20 * time.Second},
+		http:    &http.Client{Timeout: 20 * time.Second, Transport: otelhttp.NewTransport(http.DefaultTransport)},
 		now:     time.Now,
 		baseURL: apiBase,
 		tokens:  map[int64]cachedToken{},
@@ -133,7 +134,7 @@ func (c *Client) do(ctx context.Context, method, path, bearer string, body any, 
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("User-Agent", "runway-control-plane")
+	req.Header.Set("User-Agent", "deploy-control-plane")
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
@@ -161,51 +162,67 @@ func (c *Client) do(ctx context.Context, method, path, bearer string, body any, 
 
 // --- installations ---------------------------------------------------------
 
+// Installation is GitHub's view of one installation of the App.
 type Installation struct {
 	ID      int64 `json:"id"`
 	Account struct {
+		ID    int64  `json:"id"`
 		Login string `json:"login"`
-		Type  string `json:"type"`
+		Type  string `json:"type"` // "Organization" | "User"
 	} `json:"account"`
-	HTMLURL string `json:"html_url"`
+	HTMLURL     string     `json:"html_url"`
+	CreatedAt   time.Time  `json:"created_at"`
+	SuspendedAt *time.Time `json:"suspended_at"`
 }
 
-// OrgInstallation finds the installation on the configured org. The result
-// is cached; call ResetInstallation after an installation webhook.
-func (c *Client) OrgInstallation(ctx context.Context) (int64, error) {
-	c.mu.Lock()
-	if c.installID != 0 {
-		id := c.installID
-		c.mu.Unlock()
-		return id, nil
-	}
-	c.mu.Unlock()
+// Suspended reports whether the account has suspended the App.
+func (in Installation) Suspended() bool { return in.SuspendedAt != nil }
 
+// GetInstallation fetches one installation by id with an app JWT.
+func (c *Client) GetInstallation(ctx context.Context, installationID int64) (Installation, error) {
 	jwt, err := c.appJWT()
 	if err != nil {
-		return 0, err
+		return Installation{}, err
 	}
-	var installs []Installation
-	if err := c.do(ctx, http.MethodGet, "/app/installations?per_page=100", jwt, nil, &installs); err != nil {
-		return 0, err
-	}
-	for _, in := range installs {
-		if strings.EqualFold(in.Account.Login, c.org) {
-			c.mu.Lock()
-			c.installID = in.ID
-			c.mu.Unlock()
-			return in.ID, nil
-		}
-	}
-	return 0, ErrNotInstalled
+	var in Installation
+	err = c.do(ctx, http.MethodGet, "/app/installations/"+strconv.FormatInt(installationID, 10), jwt, nil, &in)
+	return in, err
 }
 
-var ErrNotInstalled = errors.New("the GitHub App is not installed on the organization")
-
-func (c *Client) ResetInstallation() {
-	c.mu.Lock()
-	c.installID = 0
-	c.mu.Unlock()
+// AdministersAccount reports whether the GitHub user with this login
+// administers the account an installation sits on: either the installation
+// is on that user's own account, or they are an admin of the organization
+// it is on. It is what lets somebody claim an installation nobody has
+// attached yet without an operator in the middle.
+//
+// The organization check reads the caller's own membership through the
+// installation, which needs the App's "Members" permission on that
+// organization. Without it GitHub answers 403/404, which reads here as
+// "not an administrator": a claim is refused rather than guessed at.
+func (c *Client) AdministersAccount(ctx context.Context, in Installation, login string) (bool, error) {
+	if login == "" {
+		return false, nil
+	}
+	if strings.EqualFold(in.Account.Type, "User") {
+		return strings.EqualFold(in.Account.Login, login), nil
+	}
+	token, err := c.InstallationToken(ctx, in.ID)
+	if err != nil {
+		return false, err
+	}
+	var m struct {
+		State string `json:"state"`
+		Role  string `json:"role"`
+	}
+	err = c.do(ctx, http.MethodGet, "/orgs/"+url.PathEscape(in.Account.Login)+"/memberships/"+url.PathEscape(login), token, nil, &m)
+	if err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) && (ae.Status == http.StatusNotFound || ae.Status == http.StatusForbidden) {
+			return false, nil
+		}
+		return false, err
+	}
+	return strings.EqualFold(m.State, "active") && strings.EqualFold(m.Role, "admin"), nil
 }
 
 // InstallationToken returns a token valid for at least five more minutes.
@@ -243,11 +260,11 @@ func (c *Client) FreshInstallationToken(ctx context.Context, installationID int6
 	return c.InstallationToken(ctx, installationID)
 }
 
-// InstallURL is where a user goes to install the app on the org. Requires
-// the app slug, fetched once from GET /app.
-func (c *Client) InstallURL(ctx context.Context) string {
+// AppSlug is the App's URL slug (github.com/apps/{slug}), fetched once from
+// GET /app. "" when the App is not configured or GitHub cannot be reached.
+func (c *Client) AppSlug(ctx context.Context) string {
 	c.mu.Lock()
-	cached := c.installURL
+	cached := c.appSlug
 	c.mu.Unlock()
 	if cached != "" {
 		return cached
@@ -265,11 +282,21 @@ func (c *Client) InstallURL(ctx context.Context) string {
 	if err := c.do(ctx, http.MethodGet, "/app", jwt, nil, &app); err != nil || app.Slug == "" {
 		return ""
 	}
-	u := "https://github.com/apps/" + app.Slug + "/installations/new"
 	c.mu.Lock()
-	c.installURL = u
+	c.appSlug = app.Slug
 	c.mu.Unlock()
-	return u
+	return app.Slug
+}
+
+// AppURL is the App's public page on GitHub, "" when unknown. A
+// workspace's install link (installations/new with a signed state) is
+// built by the control plane from the slug.
+func (c *Client) AppURL(ctx context.Context) string {
+	slug := c.AppSlug(ctx)
+	if slug == "" {
+		return ""
+	}
+	return "https://github.com/apps/" + slug
 }
 
 // --- repositories ----------------------------------------------------------
@@ -284,8 +311,8 @@ type Repo struct {
 	Archived      bool      `json:"archived"`
 }
 
-// ListRepos returns every repository the installation can see.
-func (c *Client) ListRepos(ctx context.Context, installationID int64) ([]Repo, error) {
+// ListReposFor returns every repository one installation can see.
+func (c *Client) ListReposFor(ctx context.Context, installationID int64) ([]Repo, error) {
 	token, err := c.InstallationToken(ctx, installationID)
 	if err != nil {
 		return nil, err

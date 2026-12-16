@@ -1,0 +1,261 @@
+<mxfile host="app.diagrams.net" modified="2026-10-10T00:00:00.000Z" agent="claude-code" version="24.0.0" type="device">
+  <diagram id="airstrip-arch" name="Airstrip architecture">
+    <mxGraphModel dx="0" dy="0" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1850" pageHeight="1100" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="title" value="Airstrip — how it fits together (one AWS account, one stage)" style="text;html=1;align=left;verticalAlign=middle;fontSize=20;fontStyle=1;strokeColor=none;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="280" y="0" width="900" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- External -->
+        <mxCell id="ext_dev" value="&lt;b&gt;Workspace member&lt;/b&gt;&lt;br&gt;browser → UI + API" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=8;fontSize=12;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="40" y="170" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_visitor" value="&lt;b&gt;App visitor&lt;/b&gt;&lt;br&gt;{slug}.{BASE_DOMAIN}" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=8;fontSize=12;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="40" y="300" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_github" value="&lt;b&gt;GitHub&lt;/b&gt;&lt;br&gt;GitHub App: push webhooks, sign-in, repo access" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=8;fontSize=12;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="40" y="500" width="200" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="ext_saas" value="&lt;b&gt;Stripe · Slack · Google&lt;/b&gt;&lt;br&gt;billing · notifications · identity (via Dex)" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=8;fontSize=12;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="40" y="620" width="200" height="70" as="geometry" />
+        </mxCell>
+
+        <!-- AWS account -->
+        <mxCell id="account" value="AWS account — core stacks from infra/ (CDK, deployed once) · per-app stacks created by the control plane" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;align=left;spacingLeft=10;spacingTop=4;fontStyle=1;fontSize=13;fillColor=none;strokeColor=#232F3E;strokeWidth=2;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="280" y="60" width="1510" height="840" as="geometry" />
+        </mxCell>
+
+        <!-- Edge -->
+        <mxCell id="edge" value="CloudFront edge (cdn stack)" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;align=left;spacingLeft=10;spacingTop=4;fontStyle=1;fontSize=12;fillColor=#e1d5e7;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="300" y="130" width="260" height="350" as="geometry" />
+        </mxCell>
+        <mxCell id="e_cg" value="&lt;b&gt;Connection group&lt;/b&gt;&lt;br&gt;*.{BASE_DOMAIN} → one tenant per hostname" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="320" y="165" width="220" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="e_static" value="&lt;b&gt;Static distribution&lt;/b&gt;&lt;br&gt;→ S3 sites bucket" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="320" y="230" width="220" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="e_srv" value="&lt;b&gt;Serverless distribution&lt;/b&gt;&lt;br&gt;→ Lambda function URLs" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="320" y="295" width="220" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="e_cont" value="&lt;b&gt;Container distribution&lt;/b&gt;&lt;br&gt;→ ALB (alb.{BASE_DOMAIN})" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="320" y="360" width="220" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="e_kv" value="&lt;b&gt;Key-value store&lt;/b&gt; hostname → edge entry" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#9673a6;" vertex="1" parent="1">
+          <mxGeometry x="320" y="425" width="220" height="40" as="geometry" />
+        </mxCell>
+
+        <!-- VPC -->
+        <mxCell id="vpc" value="VPC 10.50.0.0/16 — ingress only via the ALB, egress only via the NAT · flow + DNS logs kept 90 d" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;align=left;spacingLeft=10;spacingTop=4;fontStyle=1;fontSize=12;fillColor=#eaf2fb;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="620" y="130" width="710" height="700" as="geometry" />
+        </mxCell>
+        <mxCell id="pub" value="Public subnets" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;align=left;spacingLeft=10;spacingTop=2;fontStyle=1;fontSize=12;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="640" y="165" width="670" height="85" as="geometry" />
+        </mxCell>
+        <mxCell id="alb" value="&lt;b&gt;Internet-facing ALB&lt;/b&gt; — HTTPS, wildcard cert, one host-header rule per app · admits only CloudFront" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="660" y="195" width="490" height="45" as="geometry" />
+        </mxCell>
+        <mxCell id="nat" value="&lt;b&gt;NAT gateway&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=center;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#6c8ebf;" vertex="1" parent="1">
+          <mxGeometry x="1195" y="195" width="105" height="45" as="geometry" />
+        </mxCell>
+
+        <!-- Cluster -->
+        <mxCell id="cluster" value="Private subnets — ECS cluster (Fargate / Fargate Spot)" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;align=left;spacingLeft=10;spacingTop=2;fontStyle=1;fontSize=12;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="640" y="275" width="670" height="345" as="geometry" />
+        </mxCell>
+        <mxCell id="appstack" value="&lt;b&gt;Per-app CloudFormation stack&lt;/b&gt;&lt;br&gt;{platform}-app-{slug}" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;align=left;spacingLeft=8;spacingTop=2;fontSize=11;fillColor=#f0f7ee;strokeColor=#82b366;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="660" y="310" width="270" height="290" as="geometry" />
+        </mxCell>
+        <mxCell id="task" value="&lt;b&gt;Fargate service&lt;/b&gt; (≤ 2 tasks, Spot or on-demand)&lt;br&gt;app container :8080, image from ECR&lt;br&gt;&lt;b&gt;+ Redis sidecar&lt;/b&gt; localhost:6379 — opt-in, no persistence, private to this task" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="675" y="350" width="240" height="115" as="geometry" />
+        </mxCell>
+        <mxCell id="guard" value="&lt;b&gt;Isolation&lt;/b&gt;&lt;br&gt;own security group (ingress from the ALB only)&lt;br&gt;own task + execution roles, own SSM prefix&lt;br&gt;own log group · jobs: EventBridge → RunTask" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="675" y="480" width="240" height="105" as="geometry" />
+        </mxCell>
+        <mxCell id="dex" value="&lt;b&gt;Dex&lt;/b&gt; (optional)&lt;br&gt;OIDC broker → Google&lt;br&gt;sign-in in front of gated apps" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="960" y="310" width="130" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="cp" value="&lt;b&gt;Control plane&lt;/b&gt;&lt;br&gt;Go API + React UI&lt;br&gt;the only task with AWS creds&lt;br&gt;webhooks · deploy worker · provisioning · dbguard · billing" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffe6cc;strokeColor=#d79b00;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="1120" y="310" width="180" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="pooler" value="&lt;b&gt;PgBouncer pooler&lt;/b&gt; (2 tasks)&lt;br&gt;pooler.{platform}-{stage}.local:6432&lt;br&gt;transaction mode · 3 server conns per app DB · TLS · SCRAM pass-through, holds no passwords" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="970" y="470" width="190" height="130" as="geometry" />
+        </mxCell>
+        <mxCell id="oo" value="&lt;b&gt;OpenObserve&lt;/b&gt;&lt;br&gt;telemetry backend (OTLP)" style="rounded=1;whiteSpace=wrap;html=1;align=center;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#82b366;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="470" width="100" height="130" as="geometry" />
+        </mxCell>
+
+        <!-- Isolated -->
+        <mxCell id="iso" value="Isolated subnets" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;align=left;spacingLeft=10;spacingTop=2;fontStyle=1;fontSize=12;fillColor=#fff2cc;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="640" y="650" width="670" height="160" as="geometry" />
+        </mxCell>
+        <mxCell id="bastion" value="&lt;b&gt;Bastion&lt;/b&gt;&lt;br&gt;SSM Session Manager only" style="rounded=1;whiteSpace=wrap;html=1;align=center;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#d6b656;" vertex="1" parent="1">
+          <mxGeometry x="660" y="690" width="110" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="rds" value="&lt;b&gt;RDS Postgres 16&lt;/b&gt; (Multi-AZ, TLS required) — one shared instance&lt;br&gt;• platform DB: the control plane's own store&lt;br&gt;• app_{slug}: own DATABASE + ROLE per app with its own limits (10 conns, 30 s statements, 2 GB); dbguard throttles a noisy app" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=8;fontSize=11;fillColor=#ffffff;strokeColor=#d6b656;strokeWidth=2;" vertex="1" parent="1">
+          <mxGeometry x="790" y="690" width="510" height="100" as="geometry" />
+        </mxCell>
+
+        <!-- Regional services -->
+        <mxCell id="region" value="Regional AWS services (shared)" style="rounded=1;whiteSpace=wrap;html=1;verticalAlign=top;align=left;spacingLeft=10;spacingTop=4;fontStyle=1;fontSize=12;fillColor=#f5f5f5;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="1420" y="130" width="350" height="740" as="geometry" />
+        </mxCell>
+        <mxCell id="cb" value="&lt;b&gt;CodeBuild&lt;/b&gt; — builds the commit (buildpacks or Dockerfile), Trivy scan" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="1440" y="160" width="310" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="ecr" value="&lt;b&gt;ECR&lt;/b&gt; — one repo per app, tagged by commit" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="1440" y="250" width="310" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="cfn" value="&lt;b&gt;CloudFormation&lt;/b&gt; — one stack per app" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="1440" y="340" width="310" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="ssm" value="&lt;b&gt;SSM Parameter Store&lt;/b&gt; — the only secret store; one prefix per app" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="1440" y="410" width="310" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="s3" value="&lt;b&gt;S3&lt;/b&gt; — sites bucket, per-app storage buckets, logs, build cache" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="1440" y="490" width="310" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="lambda" value="&lt;b&gt;Lambda&lt;/b&gt; — serverless runtime (function URLs)" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="1440" y="570" width="310" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="sched" value="&lt;b&gt;EventBridge Scheduler&lt;/b&gt; — job schedules → RunTask" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="1440" y="640" width="310" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="cw" value="&lt;b&gt;CloudWatch&lt;/b&gt; — app logs, metrics, flow + DNS logs (Egress tab)" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="1440" y="710" width="310" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="acm" value="&lt;b&gt;ACM&lt;/b&gt; wildcard + custom-domain certs · &lt;b&gt;Secrets Manager&lt;/b&gt; RDS admin, Dex" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=middle;spacing=6;fontSize=11;fillColor=#ffffff;strokeColor=#666666;" vertex="1" parent="1">
+          <mxGeometry x="1440" y="790" width="310" height="60" as="geometry" />
+        </mxCell>
+
+        <!-- Legend -->
+        <mxCell id="leg1" value="&lt;b&gt;Deploy flow&lt;/b&gt;&lt;br&gt;① push → GitHub webhook → control plane → CodeBuild StartBuild&lt;br&gt;② build (buildpacks / Dockerfile) + Trivy scan → push image to ECR&lt;br&gt;③ control plane updates the app's CloudFormation stack (or the ECS service directly when the shape is unchanged)&lt;br&gt;④ ECS rolling deploy: pull image, inject SSM secrets; circuit breaker rolls back&lt;br&gt;⑤ UI polls status and streams logs; Slack is notified" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;fontSize=11;fillColor=#ffffff;strokeColor=#999999;" vertex="1" parent="1">
+          <mxGeometry x="280" y="920" width="480" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="leg2" value="&lt;b&gt;Request &amp;amp; data&lt;/b&gt;&lt;br&gt;• visitor → CloudFront (tenant per hostname) → ALB host rule → app task :8080; Dex sign-in in front when gated&lt;br&gt;• app → DATABASE_URL → PgBouncer → its own app_{slug} DB + role on the shared Postgres&lt;br&gt;• DATABASE_DIRECT_URL skips the pooler (migrations)&lt;br&gt;• Postgres enforces per-role limits; dbguard escalates notice → cooldown → suspension, read-only at 2 GB&lt;br&gt;• Redis = sidecar in the app's own task, never shared" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;fontSize=11;fillColor=#ffffff;strokeColor=#999999;" vertex="1" parent="1">
+          <mxGeometry x="790" y="920" width="490" height="150" as="geometry" />
+        </mxCell>
+        <mxCell id="leg3" value="&lt;b&gt;Shared vs per-app&lt;/b&gt;&lt;br&gt;• shared (infra/, once): VPC + NAT, ALB, ECS cluster, Postgres instance, PgBouncer, CodeBuild, CloudFront, Dex&lt;br&gt;• per app (control plane): CloudFormation stack (service, roles, SG, listener rule, log group), ECR repo, SSM prefix, DB + role, optional S3 bucket + Redis sidecar&lt;br&gt;• secrets live only in SSM; a task reads only its own prefix&lt;br&gt;• workspace = customer boundary; operators see across&lt;br&gt;• local demo: make dev-setup · make api (:8080) · make web (:5173)" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;fontSize=11;fillColor=#ffffff;strokeColor=#999999;" vertex="1" parent="1">
+          <mxGeometry x="1310" y="920" width="480" height="150" as="geometry" />
+        </mxCell>
+
+        <!-- Edges: ingress -->
+        <mxCell id="f_dev" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.3;entryDx=0;entryDy=0;" edge="1" parent="1" source="ext_dev" target="e_cg">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="270" y="200" />
+              <mxPoint x="270" y="180" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_visitor" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.75;entryDx=0;entryDy=0;" edge="1" parent="1" source="ext_visitor" target="e_cg">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="285" y="330" />
+              <mxPoint x="285" y="202" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_edge_alb" value="origin" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="e_cont" target="alb">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="590" y="385" />
+              <mxPoint x="590" y="217" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_alb_app" value="{slug}.{BASE_DOMAIN}" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0.276;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="alb" target="appstack">
+          <mxGeometry x="-0.6" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="f_alb_dex" value="sign-in (gated apps)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0.745;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="alb" target="dex">
+          <mxGeometry x="-0.6" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="f_alb_cp" value="{platform}.{BASE_DOMAIN}" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0.98;exitY=1;exitDx=0;exitDy=0;entryX=0.111;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="alb" target="cp">
+          <mxGeometry x="-0.6" relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- Edges: external services -->
+        <mxCell id="f_github" value="① push webhook · sign-in" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;fontStyle=1;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0.278;entryY=0;entryDx=0;entryDy=0;strokeColor=#d79b00;" edge="1" parent="1" source="ext_github" target="cp">
+          <mxGeometry x="0.3" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="270" y="535" />
+              <mxPoint x="270" y="110" />
+              <mxPoint x="1170" y="110" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_saas" value="Stripe · Slack calls" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0.378;exitY=0;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp" target="ext_saas">
+          <mxGeometry x="0.45" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1188" y="95" />
+              <mxPoint x="255" y="95" />
+              <mxPoint x="255" y="655" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Edges: control plane → AWS -->
+        <mxCell id="f_cp_cb" value="① StartBuild" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;fontStyle=1;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=1;exitY=0.167;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeColor=#d79b00;" edge="1" parent="1" source="cp" target="cb">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1375" y="330" />
+              <mxPoint x="1375" y="190" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_cb_ecr" value="② push image" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;fontStyle=1;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;strokeColor=#d79b00;" edge="1" parent="1" source="cb" target="ecr">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="60" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_cp_cfn" value="③ UpdateStack" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;fontStyle=1;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=1;exitY=0.458;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeColor=#d79b00;" edge="1" parent="1" source="cp" target="cfn">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint y="-12" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_cfn_app" value="④ creates / updates" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;fontStyle=1;endArrow=blockThin;endFill=1;strokeWidth=1.5;dashed=1;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0;exitY=0.8;exitDx=0;exitDy=0;entryX=1;entryY=0.448;entryDx=0;entryDy=0;strokeColor=#d79b00;" edge="1" parent="1" source="cfn" target="appstack">
+          <mxGeometry x="0.55" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1385" y="380" />
+              <mxPoint x="1385" y="440" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_ssm_app" value="secrets injected by ARN" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0;exitY=0.8;exitDx=0;exitDy=0;entryX=1;entryY=0.51;entryDx=0;entryDy=0;" edge="1" parent="1" source="ssm" target="appstack">
+          <mxGeometry x="0.3" relative="1" as="geometry">
+            <mxPoint y="12" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_cp_dex" value="gRPC" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp" target="dex">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint y="-12" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_cp_oo" value="OTLP" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0.722;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="cp" target="oo">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="22" as="offset" />
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Edges: data -->
+        <mxCell id="f_cp_rds" value="store · provision · dbguard" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0.333;exitY=1;exitDx=0;exitDy=0;entryX=0.765;entryY=0;entryDx=0;entryDy=0;strokeColor=#d79b00;" edge="1" parent="1" source="cp" target="rds">
+          <mxGeometry x="0.7" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="f_pooler_rds" value="pooled · TLS" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.56;entryY=0;entryDx=0;entryDy=0;strokeColor=#d6b656;" edge="1" parent="1" source="pooler" target="rds">
+          <mxGeometry x="-0.3" relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="f_app_pooler" value="DATABASE_URL" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=1;exitY=0.776;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;strokeColor=#d6b656;" edge="1" parent="1" source="appstack" target="pooler">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint y="-14" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="f_app_rds" value="DATABASE_DIRECT_URL" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;jettySize=auto;orthogonalLoop=1;fontSize=11;endArrow=blockThin;endFill=1;strokeWidth=1.5;dashed=1;jumpStyle=arc;jumpSize=6;labelBackgroundColor=#ffffff;exitX=0.7;exitY=1;exitDx=0;exitDy=0;entryX=0.118;entryY=0;entryDx=0;entryDy=0;strokeColor=#d6b656;" edge="1" parent="1" source="appstack" target="rds">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

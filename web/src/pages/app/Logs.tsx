@@ -54,11 +54,26 @@ export function Logs() {
   }, [fetchMore])
 
   useEffect(() => {
-    if (!follow || task) return
+    if (!follow || task || app.runtime === 'static') return
     const id = window.setInterval(() => void fetchMore(), 4_000)
     return () => window.clearInterval(id)
-  }, [follow, fetchMore, task])
+  }, [follow, fetchMore, task, app.runtime])
 
+  if (app.runtime === 'static') {
+    return (
+      <div className="stack">
+        <Notice tone="info">This app is static files on a CDN. It runs no server, so it has no server logs; below is the edge's record of requests, refreshed on demand.</Notice>
+        <div className="row row--between row--wrap">
+          <p className="muted small">Requests to the site, oldest first, as the edge logged them.</p>
+          <Button size="sm" onClick={() => void fetchMore()}>
+            Refresh
+          </Button>
+        </div>
+        {error && <ErrorNote>{error}</ErrorNote>}
+        <LogPanel lines={lines} follow={false} live={false} maxHeight="min(70vh, 720px)" empty={loaded ? 'No requests logged yet. The edge writes its log a few minutes after a visit.' : 'Loading…'} />
+      </div>
+    )
+  }
   return (
     <div className="stack">
       {task && (

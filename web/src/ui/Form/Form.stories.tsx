@@ -2,6 +2,8 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
 import { Field } from './Field'
 import { Input, Select, Textarea } from './Input'
+import { RadioGroup } from './RadioGroup'
+import { Slider } from './Slider'
 import { Switch } from './Switch'
 
 const meta = {
@@ -14,7 +16,7 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const TextField: Story = {
-  args: { label: 'App name', htmlFor: 'name', hint: 'https://echo.sandbox.fufild.com', children: null },
+  args: { label: 'App name', htmlFor: 'name', hint: 'https://echo-7f3k.airstrip.test', children: null },
   render: (args) => (
     <Field {...args}>
       <Input id="name" mono defaultValue="echo" />
@@ -65,7 +67,7 @@ function SwitchDemo() {
       checked={on}
       onChange={setOn}
       label="Require sign-in"
-      hint="Visitors must sign in with a fufild.com Google account before the app answers. Saving this redeploys the app."
+      hint="Visitors must sign in before the app answers. Saving this redeploys the app."
     />
   )
 }
@@ -102,3 +104,33 @@ export const FormLayout: Story = {
     </div>
   ),
 }
+
+function RadiosDemo() {
+  const [v, setV] = useState<'member' | 'admin' | 'owner'>('member')
+  return (
+      <div style={{ width: 420 }}>
+        <RadioGroup
+          name="role"
+          ariaLabel="Role"
+          value={v}
+          onChange={setV}
+          options={[
+            { value: 'member', label: 'Member', hint: 'Deploys and manages apps.' },
+            { value: 'admin', label: 'Admin', hint: 'Plus settings, repositories, people.' },
+            { value: 'owner', label: 'Owner', hint: 'Everything, including billing and deleting the workspace.' },
+          ]}
+        />
+      </div>
+  )
+}
+export const Radios: Story = { args: { label: 'Role', children: null }, render: () => <RadiosDemo /> }
+
+function RangeDemo() {
+  const [v, setV] = useState(25)
+  return (
+    <div style={{ width: 420 }}>
+      <Slider value={v} onChange={setV} min={5} max={500} step={5} format={(n) => `$${n}`} aria-label="Cap" />
+    </div>
+  )
+}
+export const Range: Story = { args: { label: 'Cap', children: null }, render: () => <RangeDemo /> }

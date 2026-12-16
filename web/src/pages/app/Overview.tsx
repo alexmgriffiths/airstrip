@@ -2,8 +2,12 @@ import { Link } from 'react-router-dom'
 import { api } from '../../api/client'
 import type { App, AuditEvent, CronRun, MetricsResult } from '../../api/types'
 import { AuditList } from '../../components/AuditList'
+import { DatabaseNotice } from '../../components/database/DatabaseNotice'
+import { useDatabaseControls } from '../../components/database/controls'
+import { hasDatabaseNotice } from '../../components/database/state'
 import { MetricTiles } from '../../components/MetricTiles'
 import { RunsTable } from '../../components/RunsTable'
+import { useFlag } from '../../lib/features'
 import { dateTime, duration, relativeTime } from '../../lib/time'
 import { usePoll } from '../../lib/usePoll'
 import { Button } from '../../ui/Button/Button'
@@ -15,6 +19,7 @@ import { SkeletonTable } from '../../ui/Skeleton/Skeleton'
 import { BranchLink, CommitLink, RepoLink } from '../../ui/GitHubLink/GitHubLink'
 import { isInProgress, Status } from '../../ui/Status/Status'
 import { KeyValue } from '../../ui/Table/Table'
+import { couldRunCheaper, hasServer, runtimeLabel } from '../../lib/runtime'
 import { useApp } from '../AppDetail'
 import './Overview.css'
 
@@ -49,12 +54,27 @@ export function OverviewBody({
 }) {
   const d = app.latestDeployment
   const base = `/apps/${app.name}`
+  const db = useDatabaseControls(app)
   const isJob = app.kind === 'job'
   const host = app.url.replace(/^https?:\/\//, '')
+  const signInFlag = useFlag('app-sign-in-gating')
+  const showSignIn = signInFlag && app.requireAuth
   // The header already shows the stepper while a deployment is in flight or failed; show it here only at rest.
   const showStepper = !d || !(isInProgress(d) || d.status === 'failed')
   return (
     <div className="overview">
+      {hasDatabaseNotice(app.database) && (
+        <div className="overview__deploy">
+          <DatabaseNotice
+            database={app.database}
+            to={`${base}/database`}
+            canResume={db.canResume}
+            onResume={db.onResume}
+            reliableStorageGb={db.reliable?.storageGb}
+            settingsTo={db.settingsTo}
+          />
+        </div>
+      )}
       {isJob ? (
         <Card className="overview__deploy">
           <CardHeader
@@ -90,7 +110,7 @@ export function OverviewBody({
           }
         />
         <CardBody className="stack stack--lg">
-          {showStepper && <DeployStepper deployment={d} />}
+          {showStepper && <DeployStepper deployment={d} runtime={app.runtime} />}
           {d && (
             <div className="overview__commit">
               <div className="grow stack stack--sm">
@@ -130,7 +150,7 @@ export function OverviewBody({
                 { key: 'Repository', value: <RepoLink repo={app.repoFullName} /> },
                 { key: 'Branch', value: <BranchLink repo={app.repoFullName} branch={app.defaultBranch} /> },
                 ...(app.rootDir ? [{ key: 'Root folder', value: <span className="mono">/{app.rootDir}</span> }] : []),
-                { key: 'Framework', value: `${app.framework} · ${app.builder}` },
+                { key: 'Framework', value: `${app.framework} · ${app.runtimeLabel.toLowerCase()}` },
                 { key: 'Owner', value: app.ownerEmail },
               ]}
             />
@@ -152,14 +172,36 @@ export function OverviewBody({
             {app.hasDatabase && <Chip tone="ok">Postgres</Chip>}
             {app.hasCache && <Chip tone="ok">Redis</Chip>}
             {app.hasStorage && <Chip tone="ok">Storage</Chip>}
-            {app.requireAuth && <Chip tone="accent">Sign-in required</Chip>}
-            {!app.hasDatabase && !app.hasCache && !app.hasStorage && !app.requireAuth && (
-              <span className="dim small">{isJob ? 'Nothing yet. Add Postgres, Redis or storage from Settings.' : 'Nothing yet. Add Postgres, Redis, storage, or sign-in from Settings.'}</span>
+            {showSignIn && <Chip tone="accent">Sign-in required</Chip>}
+            {!app.hasDatabase && !app.hasCache && !app.hasStorage && !showSignIn && (
+              <span className="dim small">
+                {!hasServer(app.runtime)
+                  ? 'Nothing runs for a static site, so there is nothing to attach.'
+                  : isJob || !signInFlag
+                    ? 'Nothing yet. Add Postgres, Redis or storage from Settings.'
+                    : 'Nothing yet. Add Postgres, Redis, storage, or sign-in from Settings.'}
+              </span>
             )}
           </div>
           <KeyValue
             items={[
-              { key: 'Size', value: `${cpuLabel[app.cpu] ?? app.cpu} · ${memLabel(app.memoryMb)}` },
+              {
+                key: 'Runs as',
+                value: (() => {
+                  const cheaper = couldRunCheaper(app)
+                  return (
+                    <span>
+                      {app.runtimeLabel}
+                      {cheaper && (
+                        <>
+                          {' '}· <Link to={`${base}/settings#build`} className="link">could run {runtimeLabel[cheaper].toLowerCase()}</Link>
+                        </>
+                      )}
+                    </span>
+                  )
+                })(),
+              },
+              ...(app.runtime === 'container' ? [{ key: 'Size', value: `${cpuLabel[app.cpu] ?? app.cpu} · ${memLabel(app.memoryMb)}` }] : []),
               ...(isJob
                 ? []
                 : [

@@ -1,4 +1,5 @@
-import type { Deployment } from '../../api/types'
+import type { Deployment, Runtime } from '../../api/types'
+import { rolloutWord } from '../../lib/runtime'
 import './DeployStepper.css'
 
 export type StepState = 'pending' | 'done' | 'now' | 'bad' | 'muted' | 'skipped'
@@ -10,12 +11,14 @@ export type Step = { label: string; state: StepState; detail?: string }
  * queued, build, security scan, rollout, live. The scan is part of the build
  * job on the server, so it is inferred from `scanPassed` and `buildStatus`.
  */
-export function stepsFor(d: Deployment | null | undefined): Step[] {
+export function stepsFor(d: Deployment | null | undefined, runtime?: Runtime): Step[] {
+  // A static or serverless deployment has no rollout: the files or
+  // functions are published and a pointer moves. Same five steps, one word.
   const base: Step[] = [
     { label: 'Queued', state: 'pending' },
     { label: 'Build', state: 'pending' },
     { label: 'Scan', state: 'pending' },
-    { label: 'Rollout', state: 'pending' },
+    { label: rolloutWord(runtime ?? (d?.artifact ? 'static' : 'container')), state: 'pending' },
     { label: 'Live', state: 'pending' },
   ]
   if (!d) return base
@@ -26,7 +29,7 @@ export function stepsFor(d: Deployment | null | undefined): Step[] {
   const skip = d.buildStatus === 'skipped'
   const markSkipped = () => {
     if (!skip) return
-    set(1, 'skipped', 'Build skipped')
+    set(1, 'skipped', d.artifact ? 'Build skipped, files reused' : 'Build skipped')
     set(2, 'skipped', 'Scan skipped')
   }
   switch (d.status) {
@@ -64,7 +67,7 @@ export function stepsFor(d: Deployment | null | undefined): Step[] {
       } else {
         set(1, 'done')
         set(2, 'done')
-        set(3, 'bad', 'Rollout failed')
+        set(3, 'bad', `${base[3].label} failed`)
         markSkipped()
       }
       break
@@ -77,8 +80,8 @@ export function stepsFor(d: Deployment | null | undefined): Step[] {
  * they complete, the failing one marked in red. Non-engineers learn what a
  * deployment is by watching one.
  */
-export function DeployStepper({ deployment, compact }: { deployment: Deployment | null | undefined; compact?: boolean }) {
-  const steps = stepsFor(deployment)
+export function DeployStepper({ deployment, compact, runtime }: { deployment: Deployment | null | undefined; compact?: boolean; runtime?: Runtime }) {
+  const steps = stepsFor(deployment, runtime)
   const label = deployment ? `Deployment ${deployment.status}` : 'Not deployed'
   return (
     <ol className={`stepper${compact ? ' stepper--compact' : ''}`} aria-label={label}>

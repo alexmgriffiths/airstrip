@@ -1,9 +1,9 @@
 package stacks
 
 import (
-	"runway/infra/internal/config"
-	iconst "runway/infra/internal/constructs"
-	"runway/infra/internal/outputs"
+	"airstrip/infra/internal/config"
+	iconst "airstrip/infra/internal/constructs"
+	"airstrip/infra/internal/outputs"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
@@ -39,8 +39,8 @@ func contains(slice []string, item string) bool {
 func NewNetworkStack(scope constructs.Construct, id string, props *NetworkStackProps) *NetworkStack {
 	stack := awscdk.NewStack(scope, jsii.String(id), &props.StackProps)
 
-	// 10.50.0.0/16 — must not overlap the platform core (10.30.0.0/16) or the earlier lisic sandbox (10.40.0.0/16) in case
-	// this VPC ever needs peering back to it.
+	// 10.50.0.0/16. Pick a range that does not overlap any network this VPC
+	// might one day be peered with.
 	vpc := awsec2.NewVpc(stack, jsii.String("Vpc"), &awsec2.VpcProps{
 		MaxAzs:      jsii.Number(3),
 		NatGateways: jsii.Number(1),

@@ -10,16 +10,21 @@ import (
 
 func spec() Spec {
 	return Spec{
-		Platform: "runway", Stage: "sandbox", AppName: "demo", Hostname: "demo.sandbox.fufild.com",
-		ImageURI: "123.dkr.ecr.us-east-1.amazonaws.com/runway/demo@sha256:abc",
+		Platform: "airstrip", Stage: "sandbox", AppSlug: "demo", Hostname: "demo.airstrip.test",
+		ImageURI: "123.dkr.ecr.us-east-1.amazonaws.com/airstrip/demo@sha256:abc",
 		Port:     8080, HealthPath: "/healthz", CPU: 256, MemoryMB: 512, Replicas: 1,
 		Region: "us-east-1", AccountID: "123456789012", VpcID: "vpc-1", SubnetIDs: []string{"subnet-a", "subnet-b"},
-		ClusterName: "runway-sandbox", ListenerArn: "arn:listener", AlbSgID: "sg-alb", DbSgID: "sg-db",
-		RulePriority: 100, SSMParamPrefix: "/runway/sandbox/apps/demo", SecretKeys: []string{"B_KEY", "A_KEY"},
+		ClusterName: "airstrip-sandbox", ListenerArn: "arn:listener", AlbSgID: "sg-alb", DbSgID: "sg-db",
+		RulePriority: 100, SSMParamPrefix: "/airstrip/sandbox/apps/demo", SecretKeys: []string{"B_KEY", "A_KEY"},
 	}
 }
 
 func TestRenderShape(t *testing.T) {
+	t.Run("env prefix", func(t *testing.T) {
+		if got := (Spec{Platform: "hangar"}).EnvPrefix(); got != "HANGAR" {
+			t.Fatalf("EnvPrefix: %q", got)
+		}
+	})
 	s := spec()
 	if err := Validate(s); err != nil {
 		t.Fatal(err)
@@ -60,7 +65,7 @@ func TestRenderShape(t *testing.T) {
 	if len(secrets) != 2 || secrets[0].(map[string]any)["Name"] != "A_KEY" {
 		t.Errorf("secrets not sorted: %v", secrets)
 	}
-	if vf := secrets[0].(map[string]any)["ValueFrom"].(string); !strings.HasPrefix(vf, "arn:aws:ssm:us-east-1:123456789012:parameter/runway/sandbox/apps/demo/") {
+	if vf := secrets[0].(map[string]any)["ValueFrom"].(string); !strings.HasPrefix(vf, "arn:aws:ssm:us-east-1:123456789012:parameter/airstrip/sandbox/apps/demo/") {
 		t.Errorf("secret ARN outside app prefix: %s", vf)
 	}
 	if !strings.Contains(out, `"AssignPublicIp": "DISABLED"`) {
@@ -103,15 +108,15 @@ func TestCacheSidecar(t *testing.T) {
 func TestRequireAuth(t *testing.T) {
 	s := spec()
 	s.RequireAuth = true
-	s.OIDCIssuer, s.OIDCClientID, s.OIDCClientSecretArn = "https://dex.sandbox.fufild.com", "runway-apps", "arn:aws:secretsmanager:us-east-1:123456789012:secret:runway/dex-abc"
+	s.OIDCIssuer, s.OIDCClientID, s.OIDCClientSecretArn = "https://dex.airstrip.test", "airstrip-apps", "arn:aws:secretsmanager:us-east-1:123456789012:secret:airstrip/dex-abc"
 	out, _ := Render(s)
 	for _, want := range []string{
 		`"authenticate-oidc"`,
-		`"Issuer": "https://dex.sandbox.fufild.com"`,
-		`"AuthorizationEndpoint": "https://dex.sandbox.fufild.com/auth"`,
-		`"TokenEndpoint": "https://dex.sandbox.fufild.com/token"`,
-		`"ClientId": "runway-apps"`,
-		`{{resolve:secretsmanager:arn:aws:secretsmanager:us-east-1:123456789012:secret:runway/dex-abc:SecretString}}`,
+		`"Issuer": "https://dex.airstrip.test"`,
+		`"AuthorizationEndpoint": "https://dex.airstrip.test/auth"`,
+		`"TokenEndpoint": "https://dex.airstrip.test/token"`,
+		`"ClientId": "airstrip-apps"`,
+		`{{resolve:secretsmanager:arn:aws:secretsmanager:us-east-1:123456789012:secret:airstrip/dex-abc:SecretString}}`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("oidc auth action missing %s", want)
@@ -131,7 +136,7 @@ func TestStorage(t *testing.T) {
 	s := spec()
 	s.HasStorage, s.StorageRetention = true, 90
 	out, _ := Render(s)
-	for _, want := range []string{`"AWS::S3::Bucket"`, `"ExpirationInDays": 90`, `"S3_BUCKET"`, `"BlockPublicAcls": true`, `"DeletionPolicy": "Retain"`, `arn:aws:s3:::runway-app-demo-123456789012/*`, `"VersioningConfiguration"`, `"NoncurrentDays": 30`} {
+	for _, want := range []string{`"AWS::S3::Bucket"`, `"ExpirationInDays": 90`, `"S3_BUCKET"`, `"BlockPublicAcls": true`, `"DeletionPolicy": "Retain"`, `arn:aws:s3:::airstrip-app-demo-123456789012/*`, `"VersioningConfiguration"`, `"NoncurrentDays": 30`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %s", want)
 		}
@@ -147,7 +152,7 @@ func TestStorage(t *testing.T) {
 	if strings.Contains(spec_plain(), "AWS::S3::Bucket") {
 		t.Fatal("no bucket by default")
 	}
-	if n := BucketName("runway", strings.Repeat("a", 40), "123456789012"); len(n) > 63 {
+	if n := BucketName("airstrip", strings.Repeat("a", 40), "123456789012"); len(n) > 63 {
 		t.Fatalf("bucket name too long: %d", len(n))
 	}
 }
@@ -175,8 +180,8 @@ func TestJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`"AWS::Scheduler::Schedule"`, `"JobNightlyReport"`, `"JobSweep"`, `"runway-app-demo-nightly-report"`,
-		`"cron(0 2 * * ? *)"`, `"State": "DISABLED"`, `"Group": "job:sweep"`, `runway-app-demo-scheduler`,
+		`"AWS::Scheduler::Schedule"`, `"JobNightlyReport"`, `"JobSweep"`, `"airstrip-app-demo-nightly-report"`,
+		`"cron(0 2 * * ? *)"`, `"State": "DISABLED"`, `"Group": "job:sweep"`, `airstrip-app-demo-scheduler`,
 		`\"command\":[\"sh\",\"-c\",\"npm run report\"]`, `"scheduler.amazonaws.com"`,
 	} {
 		if !strings.Contains(out, want) {
@@ -220,13 +225,15 @@ func TestWriteForLint(t *testing.T) {
 	}
 	full := spec()
 	full.HasDatabase, full.HasCache, full.HasStorage, full.StorageRetention, full.RequireAuth = true, true, true, 90, true
-	full.OIDCIssuer, full.OIDCClientID, full.OIDCClientSecretArn = "https://dex.sandbox.fufild.com", "runway-apps", "arn:aws:secretsmanager:us-east-1:123456789012:secret:runway/dex-abc"
-	full.ConsoleOrigin = "https://runway.sandbox.fufild.com"
+	full.OIDCIssuer, full.OIDCClientID, full.OIDCClientSecretArn = "https://dex.airstrip.test", "airstrip-apps", "arn:aws:secretsmanager:us-east-1:123456789012:secret:airstrip/dex-abc"
+	full.ConsoleOrigin = "https://airstrip.airstrip.test"
 	full.Jobs = []Job{{Name: "nightly-report", Schedule: "cron(0 2 * * ? *)", Command: []string{"sh", "-c", "npm run report"}, Enabled: true}}
 	headless := spec()
 	headless.Headless = true
 	headless.Jobs = []Job{{Name: "run", Schedule: "rate(1 hour)", Enabled: false}}
-	for name, s := range map[string]Spec{"web-everything": full, "job-app": headless, "plain": spec()} {
+	sl := serverlessSpec()
+	sl.HasDatabase, sl.HasStorage, sl.Serverless.Warmer = true, true, true
+	for name, s := range map[string]Spec{"web-everything": full, "job-app": headless, "plain": spec(), "serverless": sl} {
 		out, err := Render(s)
 		if err != nil {
 			t.Fatal(err)
@@ -239,12 +246,12 @@ func TestWriteForLint(t *testing.T) {
 
 func TestCABundleEnv(t *testing.T) {
 	sp := spec()
-	sp.CABundlePath = "/workspace/.runway/rds-global-bundle.pem"
+	sp.CABundlePath = "/workspace/.platform/rds-global-bundle.pem"
 	out, err := Render(sp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"NODE_EXTRA_CA_CERTS"`, `"PGSSLROOTCERT"`, `/workspace/.runway/rds-global-bundle.pem`} {
+	for _, want := range []string{`"NODE_EXTRA_CA_CERTS"`, `"PGSSLROOTCERT"`, `/workspace/.platform/rds-global-bundle.pem`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("template should carry %s", want)
 		}

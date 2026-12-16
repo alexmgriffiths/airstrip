@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -65,10 +66,12 @@ func connect(ctx context.Context, url string) (*pgx.Conn, error) {
 		return nil, fmt.Errorf("database url: %w", err)
 	}
 	cfg.ConnectTimeout = connectTimeout
-	cfg.RuntimeParams["application_name"] = "runway-console"
+	cfg.RuntimeParams["application_name"] = "platform-console"
 	// Simple protocol: text results for every type, and $n parameters are
 	// interpolated client-side, which is what lets LIMIT/OFFSET stay parameters.
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	// Traced without the statement text: console SQL is the user's data.
+	cfg.Tracer = otelpgx.NewTracer(otelpgx.WithDisableSQLStatementInAttributes())
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect to the app database: %w", err)

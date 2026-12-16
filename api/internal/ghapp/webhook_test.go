@@ -21,7 +21,7 @@ const pushBody = `{
   "ref": "refs/heads/main",
   "before": "aaa",
   "after": "bbb",
-  "repository": {"id": 1, "full_name": "fufild/demo", "default_branch": "main", "private": true, "owner": {"login": "fufild"}},
+  "repository": {"id": 1, "full_name": "acme/demo", "default_branch": "main", "private": true, "owner": {"login": "acme"}},
   "installation": {"id": 42},
   "head_commit": {"id": "bbb", "message": "ship it"}
 }`

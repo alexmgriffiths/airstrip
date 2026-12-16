@@ -6,7 +6,7 @@ const meta = {
   component: Status,
   args: { status: 'live', size: 'md' },
   argTypes: {
-    status: { control: 'radio', options: ['queued', 'building', 'deploying', 'live', 'failed', 'superseded', 'paused', null] },
+    status: { control: 'radio', options: ['queued', 'building', 'deploying', 'live', 'failed', 'superseded', 'paused', 'throttled', 'suspended', null] },
     size: { control: 'radio', options: ['sm', 'md', 'lg'] },
   },
 } satisfies Meta<typeof Status>
@@ -27,6 +27,8 @@ export const Vocabulary: Story = {
       <Status status="failed" />
       <Status status="superseded" />
       <Status status="paused" />
+      <Status status="throttled" />
+      <Status status="suspended" />
     </div>
   ),
 }
@@ -40,6 +42,9 @@ export const Sizes: Story = {
       <Status status="paused" size="sm" />
       <Status status="paused" size="md" />
       <Status status="paused" size="lg" />
+      <Status status="throttled" size="sm" />
+      <Status status="throttled" size="md" />
+      <Status status="throttled" size="lg" />
     </div>
   ),
 }

@@ -1,0 +1,57 @@
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.meter__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.meter__label {
+  font-size: var(--fs-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.meter__value {
+  font-weight: 600;
+  font-size: var(--fs-lg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.meter--sm .meter__value {
+  font-size: var(--fs-sm);
+}
+.meter--sm .meter__label {
+  letter-spacing: 0.02em;
+  text-transform: none;
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+.meter__track {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.meter--sm .meter__track {
+  height: 4px;
+}
+.meter__fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 300ms ease;
+}
+.meter--ok .meter__fill {
+  background: var(--ok);
+}
+.meter--warn .meter__fill {
+  background: var(--warn);
+}
+.meter--bad .meter__fill {
+  background: var(--bad);
+}

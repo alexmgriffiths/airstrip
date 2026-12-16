@@ -10,7 +10,7 @@ const meta = {
   parameters: { layout: 'padded' },
   args: {
     deployments: fx.deployments,
-    repo: 'fufild/sandbox-echo',
+    repo: 'acme/echo',
     branch: 'main',
     open: null,
     onToggle: () => {},
@@ -32,3 +32,10 @@ export const Collapsed: Story = { render: (args) => <Interactive {...args} /> }
 export const OpenOnBuilding: Story = { args: { open: 15 }, render: (args) => <Interactive {...args} /> }
 export const OpenOnFailed: Story = { args: { open: 11 }, render: (args) => <Interactive {...args} /> }
 export const OnlyOne: Story = { args: { deployments: [fx.liveDeployment], open: 14 }, render: (args) => <Interactive {...args} /> }
+/** Live with what the scan found on it: a quiet "Findings" chip, not a failure. */
+export const LiveWithFindings: Story = { args: { deployments: [fx.warnedScanDeployment], open: null }, render: (args) => <Interactive {...args} /> }
+/** Blocked by a secret, with the workspace admin's "Deploy anyway". */
+export const BlockedWithOverride: Story = {
+  args: { deployments: [fx.scanFailedDeployment], open: 12, onOverride: () => new Promise((r) => setTimeout(r, 600)) },
+  render: (args) => <Interactive {...args} />,
+}

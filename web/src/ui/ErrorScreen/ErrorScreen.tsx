@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { useProduct } from '../../lib/product'
 import { Button } from '../Button/Button'
 import './ErrorScreen.css'
 
@@ -9,8 +10,9 @@ import './ErrorScreen.css'
  */
 export function ErrorScreen({
   title = 'Something went wrong on this screen',
-  message = 'The rest of Runway is fine. Reloading usually clears it; if it keeps happening, tell an admin what you were doing.',
+  message,
   detail,
+  reference,
   actions,
   compact,
 }: {
@@ -18,16 +20,25 @@ export function ErrorScreen({
   message?: ReactNode
   /** Error message and stack, shown collapsed. */
   detail?: string
+  /** The trace id this error was recorded under, for a person to quote to support. */
+  reference?: string
   actions?: ReactNode
   compact?: boolean
 }) {
+  const { name } = useProduct()
+  const msg = message ?? `The rest of ${name} is fine. Reloading usually clears it; if it keeps happening, tell an admin what you were doing.`
   return (
     <div className={`errscreen${compact ? ' errscreen--compact' : ''}`} role="alert">
       <div className="errscreen__mark" aria-hidden="true">
         !
       </div>
       <h2 className="errscreen__title">{title}</h2>
-      <p className="errscreen__msg">{message}</p>
+      <p className="errscreen__msg">{msg}</p>
+      {reference && (
+        <p className="errscreen__ref">
+          Reference: <code>{reference}</code>
+        </p>
+      )}
       <div className="errscreen__actions">
         {actions ?? (
           <>

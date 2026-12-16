@@ -16,6 +16,8 @@ export const Live: Story = {}
 export const Building: Story = { args: { app: fx.echoBuilding } }
 export const Failed: Story = { args: { app: fx.echoFailed } }
 export const Paused: Story = { args: { app: fx.echoPaused } }
+export const Throttled: Story = { args: { app: fx.echoThrottled } }
+export const Suspended: Story = { args: { app: fx.echoSuspended } }
 export const NotDeployed: Story = { args: { app: { ...fx.hello, latestDeployment: null } } }
 export const AdminSeesOwner: Story = { args: { app: fx.hello, showOwner: true } }
 export const JobApp: Story = { args: { app: fx.salesSync } }
@@ -26,7 +28,8 @@ export const Grid: Story = {
       <AppCard app={fx.echoBuilding} />
       <AppCard app={fx.hello} />
       <AppCard app={fx.echoPaused} />
-      <AppCard app={{ ...fx.echo, name: 'sandbox-invoices', url: 'https://sandbox-invoices.sandbox.fufild.com', framework: 'vite', requireAuth: false, latestDeployment: fx.rolloutFailedDeployment }} />
+      <AppCard app={fx.echoThrottled} />
+      <AppCard app={{ ...fx.echo, name: 'invoices', slug: 'invoices-9e2f', url: 'https://invoices-9e2f.airstrip.test', framework: 'vite', requireAuth: false, latestDeployment: fx.rolloutFailedDeployment }} />
     </div>
   ),
 }

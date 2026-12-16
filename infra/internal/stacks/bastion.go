@@ -1,9 +1,9 @@
 package stacks
 
 import (
-	"runway/infra/internal/config"
-	iconst "runway/infra/internal/constructs"
-	"runway/infra/internal/outputs"
+	"airstrip/infra/internal/config"
+	iconst "airstrip/infra/internal/constructs"
+	"airstrip/infra/internal/outputs"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awsec2"
@@ -44,8 +44,8 @@ func NewBastionStack(scope constructs.Construct, id string, props *BastionStackP
 	})
 
 	// Allow reading SSM parameters for database connection strings and app configs.
-	// Everything runway lives under /runway/{stage}/ (including per-app params at
-	// /runway/{stage}/apps/{app}/*), so a single prefix grant covers it all.
+	// Everything the platform owns lives under /{platform}/{stage}/ (including per-app params at
+	// /{platform}/{stage}/apps/{app}/*), so a single prefix grant covers it all.
 	role.AddToPolicy(awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 		Effect: awsiam.Effect_ALLOW,
 		Actions: &[]*string{
@@ -148,7 +148,7 @@ func NewBastionStack(scope constructs.Construct, id string, props *BastionStackP
 		Description: jsii.String("Command to connect via SSM Session Manager"),
 	})
 
-	// IAM policy for developers — tunnels, ECS exec, logs, scoped to runway resources
+	// IAM policy for developers — tunnels, ECS exec, logs, scoped to platform resources
 	bastionAccessPolicy := awsiam.NewManagedPolicy(stack, jsii.String("BastionAccessPolicy"), &awsiam.ManagedPolicyProps{
 		Description: jsii.String("Developer access policy for " + appName + " " + stage),
 		Statements: &[]awsiam.PolicyStatement{
@@ -200,7 +200,7 @@ func NewBastionStack(scope constructs.Construct, id string, props *BastionStackP
 				},
 			}),
 
-			// SSM: read runway parameters
+			// SSM: read platform parameters
 			awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 				Effect: awsiam.Effect_ALLOW,
 				Actions: &[]*string{
@@ -258,7 +258,7 @@ func NewBastionStack(scope constructs.Construct, id string, props *BastionStackP
 				},
 			}),
 
-			// ECS: status and exec into runway tasks
+			// ECS: status and exec into platform tasks
 			awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 				Effect: awsiam.Effect_ALLOW,
 				Actions: &[]*string{
@@ -324,7 +324,7 @@ func NewBastionStack(scope constructs.Construct, id string, props *BastionStackP
 				},
 			}),
 
-			// CloudWatch Logs: read/tail scoped to runway ECS log groups
+			// CloudWatch Logs: read/tail scoped to platform ECS log groups
 			awsiam.NewPolicyStatement(&awsiam.PolicyStatementProps{
 				Effect: awsiam.Effect_ALLOW,
 				Actions: &[]*string{

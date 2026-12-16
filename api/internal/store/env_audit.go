@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"runway/api/internal/domain"
+	"airstrip/api/internal/domain"
 )
 
 // --- env vars (keys only) ----------------------------------------------------
@@ -58,19 +58,22 @@ func (s *Store) Audit(ctx context.Context, ev domain.AuditEvent) error {
 		detail = []byte("{}")
 	}
 	_, err = s.pool.Exec(ctx, `
-		INSERT INTO audit_log (actor_id, actor_email, action, app_id, app_name, detail)
-		VALUES (nullif($1, ''), $2, $3, nullif($4, ''), nullif($5, ''), $6)`,
-		ev.ActorID, ev.ActorEmail, ev.Action, ev.AppID, ev.AppName, detail)
+		INSERT INTO audit_log (workspace_id, actor_id, actor_email, action, app_id, app_name, detail)
+		VALUES (nullif($1, ''), nullif($2, ''), $3, $4, nullif($5, ''), nullif($6, ''), $7)`,
+		ev.WorkspaceID, ev.ActorID, ev.ActorEmail, ev.Action, ev.AppID, ev.AppName, detail)
 	return err
 }
 
-// ListAuditByAction returns the newest events of one action across the platform.
-func (s *Store) ListAuditByAction(ctx context.Context, action string, limit int) ([]domain.AuditEvent, error) {
+const auditCols = `id, at, coalesce(workspace_id, ''), coalesce(actor_id, ''), actor_email, action, coalesce(app_id, ''), coalesce(app_name, ''), detail`
+
+// ListAuditByAction returns the newest events of one action in a workspace
+// (every workspace when workspaceID is empty).
+func (s *Store) ListAuditByAction(ctx context.Context, workspaceID, action string, limit int) ([]domain.AuditEvent, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, at, coalesce(actor_id, ''), actor_email, action, coalesce(app_id, ''), coalesce(app_name, ''), detail
-		FROM audit_log WHERE action = $2 ORDER BY at DESC LIMIT $1`, limit, action)
+	rows, err := s.pool.Query(ctx, `SELECT `+auditCols+` FROM audit_log
+		WHERE action = $2 AND ($3 = '' OR workspace_id = $3) ORDER BY at DESC LIMIT $1`, limit, action, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -78,20 +81,14 @@ func (s *Store) ListAuditByAction(ctx context.Context, action string, limit int)
 	return scanAuditRows(rows)
 }
 
-// ListAudit returns events for one app (appID set) or the whole platform
-// (appID empty), newest first.
-func (s *Store) ListAudit(ctx context.Context, appID string, limit int) ([]domain.AuditEvent, error) {
+// ListAudit returns events newest first: for one app (appID set), for one
+// workspace (workspaceID set), or for the whole platform (both empty).
+func (s *Store) ListAudit(ctx context.Context, workspaceID, appID string, limit int) ([]domain.AuditEvent, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 200
 	}
-	q := `SELECT id, at, coalesce(actor_id, ''), actor_email, action, coalesce(app_id, ''), coalesce(app_name, ''), detail FROM audit_log `
-	args := []any{limit}
-	if appID != "" {
-		q += `WHERE app_id = $2 `
-		args = append(args, appID)
-	}
-	q += `ORDER BY at DESC LIMIT $1`
-	rows, err := s.pool.Query(ctx, q, args...)
+	rows, err := s.pool.Query(ctx, `SELECT `+auditCols+` FROM audit_log
+		WHERE ($2 = '' OR workspace_id = $2) AND ($3 = '' OR app_id = $3) ORDER BY at DESC LIMIT $1`, limit, workspaceID, appID)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +101,7 @@ func scanAuditRows(rows pgx.Rows) ([]domain.AuditEvent, error) {
 	for rows.Next() {
 		var ev domain.AuditEvent
 		var raw []byte
-		if err := rows.Scan(&ev.ID, &ev.At, &ev.ActorID, &ev.ActorEmail, &ev.Action, &ev.AppID, &ev.AppName, &raw); err != nil {
+		if err := rows.Scan(&ev.ID, &ev.At, &ev.WorkspaceID, &ev.ActorID, &ev.ActorEmail, &ev.Action, &ev.AppID, &ev.AppName, &raw); err != nil {
 			return nil, err
 		}
 		ev.Detail = map[string]any{}

@@ -10,7 +10,7 @@ CONTEXT="${1:?path to repo}"
 BUILDER="${2:?dockerfile|buildpacks|static}"
 shift 2
 
-IMAGE_TAG="runway-local/$(basename "$CONTEXT"):dev"
+IMAGE_TAG="${PLATFORM:-airstrip}-local/$(basename "$CONTEXT"):dev"
 PAKETO_BUILDER="${PAKETO_BUILDER:-paketobuildpacks/builder-jammy-base:latest}"
 
 case "$BUILDER" in

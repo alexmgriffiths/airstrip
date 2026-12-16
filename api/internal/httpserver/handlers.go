@@ -9,33 +9,19 @@ import (
 	"strings"
 	"time"
 
-	"runway/api/internal/auth"
-	"runway/api/internal/awsx"
-	"runway/api/internal/deploy"
-	"runway/api/internal/domain"
-	"runway/api/internal/scan"
-	"runway/api/internal/stacktemplate"
-	"runway/api/internal/store"
+	"airstrip/api/internal/auth"
+	"airstrip/api/internal/awsx"
+	"airstrip/api/internal/deploy"
+	"airstrip/api/internal/domain"
+	"airstrip/api/internal/features"
+	"airstrip/api/internal/scan"
+	"airstrip/api/internal/stacktemplate"
+	"airstrip/api/internal/store"
+	"airstrip/api/internal/telemetry"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // --- JSON shapes (mirror docs/API.md) ----------------------------------------
-
-type userJSON struct {
-	ID        string     `json:"id"`
-	Email     string     `json:"email"`
-	Name      string     `json:"name"`
-	Role      string     `json:"role"`
-	CreatedAt *time.Time `json:"createdAt,omitempty"`
-	LastSeen  *time.Time `json:"lastSeen,omitempty"`
-}
-
-func toUser(u domain.User, full bool) userJSON {
-	j := userJSON{ID: u.ID, Email: u.Email, Name: u.Name, Role: string(u.Role)}
-	if full {
-		j.CreatedAt, j.LastSeen = &u.CreatedAt, &u.LastSeen
-	}
-	return j
-}
 
 type deploymentJSON struct {
 	ID            string `json:"id"`
@@ -54,9 +40,19 @@ type deploymentJSON struct {
 	// advice; ScanSummary is the one-line explanation. Empty for a clean scan.
 	ScanFindings []scanFindingJSON `json:"scanFindings"`
 	ScanSummary  string            `json:"scanSummary"`
-	StackEvent   string            `json:"stackEvent"`
-	StartedAt    time.Time         `json:"startedAt"`
-	FinishedAt   *time.Time        `json:"finishedAt"`
+	// ScanBlocked names the class of finding the security scan stopped this
+	// deployment on: "vulnerabilities", "secrets", or "" when it did not
+	// stop it. A workspace admin can override exactly that one.
+	ScanBlocked string     `json:"scanBlocked"`
+	StackEvent  string     `json:"stackEvent"`
+	StartedAt   time.Time  `json:"startedAt"`
+	FinishedAt  *time.Time `json:"finishedAt"`
+	// Artifact is where a static or serverless build's files are ("" for a
+	// container, whose imageUri is the artifact); Note is one line about the
+	// deployment: what the build produced, or that it moved the app to a
+	// container and why.
+	Artifact string `json:"artifact"`
+	Note     string `json:"note"`
 }
 
 type scanFindingJSON struct {
@@ -70,31 +66,83 @@ type scanFindingJSON struct {
 	Title     string `json:"title"`
 	URL       string `json:"url"`
 	Line      int    `json:"line"`
-	Allowed   bool   `json:"allowed"`
 	Advice    string `json:"advice"`
 }
 
-func toDeployment(d domain.Deployment) deploymentJSON {
+func (s *Server) toDeployment(d domain.Deployment) deploymentJSON {
 	findings := make([]scanFindingJSON, 0, len(d.ScanFindings))
 	for _, f := range d.ScanFindings {
 		findings = append(findings, scanFindingJSON{
 			Kind: f.Kind, ID: f.ID, Package: f.Package, Path: f.Path, Installed: f.Installed, Fixed: f.Fixed,
-			Severity: f.Severity, Title: f.Title, URL: f.URL, Line: f.Line, Allowed: f.Allowed, Advice: scan.Advice(f),
+			Severity: f.Severity, Title: f.Title, URL: f.URL, Line: f.Line, Advice: scan.Advice(f),
 		})
 	}
-	blocked := d.BuildStatus == domain.PhaseFailed && d.ScanPassed != nil && !*d.ScanPassed
+	blocked := domain.ScanClasses(string(d.ScanBlocked))
+	if len(blocked) == 0 && d.BuildStatus == domain.PhaseFailed && d.ScanPassed != nil && !*d.ScanPassed {
+		// A deployment from before per-workspace policies: the scan stopped
+		// it, and everything it found is why.
+		blocked = scan.BlockedClasses(d.ScanFindings, &scan.Verdict{Blocked: 1})
+	}
 	return deploymentJSON{
 		ID: d.ID, AppID: d.AppID, Number: d.Number, CommitSHA: d.CommitSHA, CommitMessage: d.CommitMessage,
 		Trigger: string(d.Trigger), TriggeredBy: d.TriggeredBy, Status: string(d.Status()),
 		BuildStatus: string(d.BuildStatus), RolloutStatus: string(d.RolloutStatus), ImageURI: d.ImageURI,
 		ScanPassed: d.ScanPassed, ScanFindings: findings, ScanSummary: scan.Summary(d.ScanFindings, blocked),
-		StackEvent: d.StackEvent, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt,
+		ScanBlocked: string(d.ScanBlocked), StackEvent: d.StackEvent, StartedAt: d.StartedAt, FinishedAt: d.FinishedAt,
+		Artifact: d.Artifact, Note: d.Output,
 	}
+}
+
+// tierLimitsJSON is the ceiling table for one app tier, so the UI can show
+// what an app may be sized to and what raising it would take. Everything
+// here scales with the tier: nothing is raised by asking the operator.
+type tierLimitsJSON struct {
+	Tier        string `json:"tier"`
+	MaxCPU      int    `json:"maxCpu"`
+	MaxMemoryMB int    `json:"maxMemoryMb"`
+	MaxReplicas int    `json:"maxReplicas"`
+	MaxJobs     int    `json:"maxJobs"`
+	// CPUSizes is the memory sizes each CPU size may be paired with, keyed
+	// by CPU units, so the sizing control only offers what is accepted.
+	CPUSizes map[string][]int `json:"cpuSizes"`
+	Database dbCapsJSON       `json:"database"`
+	// NextTier is the tier that allows more, or "" at the largest one.
+	NextTier string `json:"nextTier"`
+}
+
+type dbCapsJSON struct {
+	Connections int `json:"connections"`
+	StorageGB   int `json:"storageGb"`
+}
+
+func toTierLimits(t domain.AppTier) tierLimitsJSON {
+	l := domain.LimitsFor(t)
+	sizes := map[string][]int{}
+	for cpu, mems := range domain.SizesFor(t) {
+		sort.Ints(mems)
+		sizes[strconv.Itoa(cpu)] = mems
+	}
+	return tierLimitsJSON{
+		Tier: string(t), MaxCPU: l.MaxCPU, MaxMemoryMB: l.MaxMemoryMB, MaxReplicas: l.MaxReplicas, MaxJobs: l.MaxJobs,
+		CPUSizes: sizes, Database: dbCapsJSON{Connections: l.DBConnections, StorageGB: l.DBStorageGB},
+		NextTier: string(domain.NextTier(t)),
+	}
+}
+
+// tierTable is every tier's ceilings, for /api/v1/meta.
+func tierTable() map[string]tierLimitsJSON {
+	out := map[string]tierLimitsJSON{}
+	for _, t := range domain.Tiers {
+		out[string(t)] = toTierLimits(t)
+	}
+	return out
 }
 
 type appJSON struct {
 	ID               string          `json:"id"`
+	WorkspaceID      string          `json:"workspaceId"`
 	Name             string          `json:"name"`
+	Slug             string          `json:"slug"`
 	URL              string          `json:"url"`
 	OwnerID          string          `json:"ownerId"`
 	OwnerEmail       string          `json:"ownerEmail"`
@@ -125,14 +173,28 @@ type appJSON struct {
 	LatestDeployment *deploymentJSON `json:"latestDeployment"`
 	Kind             string          `json:"kind"`
 	Job              *jobJSON        `json:"job,omitempty"`
+	Tier             string          `json:"tier"`
 	ManagedByConfig  []string        `json:"managedByConfig"`
 	HasIcon          bool            `json:"hasIcon"`
 	Warning          string          `json:"warning,omitempty"`
+	Database         *databaseJSON   `json:"database,omitempty"`
+	// Limits is what this app's tier allows, so the UI can show the ceiling
+	// next to the setting and name the tier that raises it.
+	Limits tierLimitsJSON `json:"limits"`
+	// How the app runs (docs/adr/0001) and what its repository fits.
+	Runtime         string                 `json:"runtime"`
+	RuntimeLabel    string                 `json:"runtimeLabel"`
+	DetectedRuntime string                 `json:"detectedRuntime"`
+	RuntimeReason   string                 `json:"runtimeReason"`
+	RuntimeNotice   string                 `json:"runtimeNotice"`
+	RuntimeNoticeAt *time.Time             `json:"runtimeNoticeAt"`
+	StaticMode      string                 `json:"staticMode"`
+	Runtimes        []deploy.RuntimeChoice `json:"runtimes"`
 }
 
 func (s *Server) toApp(r *http.Request, a domain.App) appJSON {
 	j := appJSON{
-		ID: a.ID, Name: a.Name, URL: s.deploy.AppURL(a), OwnerID: a.OwnerID, OwnerEmail: a.OwnerEmail,
+		ID: a.ID, WorkspaceID: a.WorkspaceID, Name: a.Name, Slug: a.Slug, URL: s.deploy.AppURL(a), OwnerID: a.OwnerID, OwnerEmail: a.OwnerEmail,
 		RepoID: a.RepoID, RepoFullName: a.RepoFullName, DefaultBranch: a.DefaultBranch, RootDir: a.RootDir,
 		Framework: a.Framework, Builder: string(a.Builder), BuildCommand: a.BuildCommand, StartCommand: a.StartCommand,
 		OutputDir: a.OutputDir, Port: a.Port, HealthPath: a.HealthPath, CPU: a.CPU, MemoryMB: a.MemoryMB,
@@ -147,14 +209,30 @@ func (s *Server) toApp(r *http.Request, a domain.App) appJSON {
 	if j.Kind == "" {
 		j.Kind = string(domain.AppKindWeb)
 	}
+	j.Tier = string(a.Tier)
+	if j.Tier == "" {
+		j.Tier = string(domain.TierStandard)
+	}
+	j.Limits = toTierLimits(domain.AppTier(j.Tier))
+	j.Runtime = string(a.Runtime.OrDefault())
+	j.RuntimeLabel = a.Runtime.Label()
+	j.DetectedRuntime = string(a.DetectedRuntime)
+	j.RuntimeReason = a.RuntimeReason
+	j.RuntimeNotice = a.RuntimeNotice
+	j.RuntimeNoticeAt = a.RuntimeNoticeAt
+	j.StaticMode = a.StaticMode
+	j.Runtimes = s.deploy.RuntimeChoices(a.Framework, a.Builder, a.Kind, a.HasCache)
 	if a.Job != nil {
 		j.Job = &jobJSON{Name: domain.JobAppRunName, Schedule: a.Job.Schedule, ScheduleExpression: a.Job.ScheduleExpr, ScheduleText: a.Job.ScheduleText, Command: a.StartCommand, TimeoutMinutes: a.Job.TimeoutMinutes, Enabled: a.Job.Enabled}
 	}
 	if a.HasStorage {
-		j.StorageBucket = stacktemplate.BucketName(s.cfg.PlatformName, a.Name, s.cfg.AWSAccountID)
+		j.StorageBucket = stacktemplate.BucketName(s.cfg.PlatformName, a.Slug, s.cfg.AWSAccountID)
+	}
+	if a.HasDatabase {
+		j.Database = s.toDatabase(a)
 	}
 	if d, err := s.store.LatestDeployment(r.Context(), a.ID); err == nil {
-		dj := toDeployment(d)
+		dj := s.toDeployment(d)
 		j.LatestDeployment = &dj
 	}
 	return j
@@ -183,18 +261,19 @@ func toLogLines(lines []awsx.LogLine) logLinesJSON {
 }
 
 type auditJSON struct {
-	ID         int64          `json:"id"`
-	At         time.Time      `json:"at"`
-	ActorEmail string         `json:"actorEmail"`
-	Action     string         `json:"action"`
-	AppName    *string        `json:"appName"`
-	Detail     map[string]any `json:"detail"`
+	ID          int64          `json:"id"`
+	At          time.Time      `json:"at"`
+	WorkspaceID string         `json:"workspaceId"`
+	ActorEmail  string         `json:"actorEmail"`
+	Action      string         `json:"action"`
+	AppName     *string        `json:"appName"`
+	Detail      map[string]any `json:"detail"`
 }
 
 func toAudit(evs []domain.AuditEvent) []auditJSON {
 	out := make([]auditJSON, 0, len(evs))
 	for _, ev := range evs {
-		j := auditJSON{ID: ev.ID, At: ev.At, ActorEmail: ev.ActorEmail, Action: ev.Action, Detail: ev.Detail}
+		j := auditJSON{ID: ev.ID, At: ev.At, WorkspaceID: ev.WorkspaceID, ActorEmail: ev.ActorEmail, Action: ev.Action, Detail: ev.Detail}
 		if ev.AppName != "" {
 			n := ev.AppName
 			j.AppName = &n
@@ -204,39 +283,50 @@ func toAudit(evs []domain.AuditEvent) []auditJSON {
 	return out
 }
 
-// --- meta & me ---------------------------------------------------------------
+// --- meta --------------------------------------------------------------------
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
-	installURL := ""
+	installURL, appSlug := "", ""
 	if s.gh.Configured() {
-		installURL = s.gh.InstallURL(r.Context())
+		appSlug = s.gh.AppSlug(r.Context())
+		installURL = s.gh.AppURL(r.Context())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"platform":            s.cfg.PlatformName,
+		"productName":         s.cfg.ProductName,
 		"stage":               s.cfg.Stage,
 		"baseDomain":          s.cfg.BaseDomain,
-		"githubOrg":           s.cfg.GitHubOrg,
 		"githubAppConfigured": s.gh.Configured(),
+		"githubAppSlug":       appSlug,
 		"githubInstallUrl":    installURL,
+		"signInConfigured":    s.github.Configured(),
 		"authGating":          s.deploy.AuthGatingAvailable(),
 		"authRedirectUri":     s.deploy.AuthBrokerRedirectURI(),
+		// What each tier allows: the UI shows the ceilings, and a customer
+		// at one raises it by moving the app up a tier.
+		"limits":   tierTable(),
+		"features": features.Snapshot(r.Context(), features.Context{}),
+		// The edge (docs/adr/0001) exists: static and serverless runtimes can be chosen.
+		"edge": s.cfg.EdgeConfigured(),
 	})
 }
 
-func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
-	u, _ := auth.UserFrom(r.Context())
-	writeJSON(w, http.StatusOK, toUser(u, false))
+// queryInt reads an integer query parameter, 0 when absent or malformed.
+func queryInt(r *http.Request, key string) int {
+	n, _ := strconv.Atoi(r.URL.Query().Get(key))
+	return n
 }
 
 // --- repos -------------------------------------------------------------------
 
 func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
-	repos, err := s.deploy.Repos(r.Context())
+	u, _ := auth.UserFrom(r.Context())
+	repos, err := s.deploy.Repos(r.Context(), u.WorkspaceID)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	apps, err := s.store.ListApps(r.Context(), "")
+	apps, err := s.store.ListApps(r.Context(), u.WorkspaceID)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -254,11 +344,12 @@ func (s *Server) handleRepos(w http.ResponseWriter, r *http.Request) {
 		DefaultBranch string    `json:"defaultBranch"`
 		PushedAt      time.Time `json:"pushedAt"`
 		AppName       *string   `json:"appName"`
-		Allowed       bool      `json:"allowed"`
+		// InstallationID is the workspace's installation the repository is reached through.
+		InstallationID int64 `json:"installationId"`
 	}
 	out := make([]repoJSON, 0, len(repos))
 	for _, rp := range repos {
-		j := repoJSON{ID: rp.ID, FullName: rp.FullName, Name: rp.Name, Private: rp.Private, DefaultBranch: rp.DefaultBranch, PushedAt: rp.PushedAt, Allowed: rp.Allowed}
+		j := repoJSON{ID: rp.ID, FullName: rp.FullName, Name: rp.Name, Private: rp.Private, DefaultBranch: rp.DefaultBranch, PushedAt: rp.PushedAt, InstallationID: rp.InstallationID}
 		if n, ok := used[rp.ID]; ok {
 			j.AppName = &n
 		}
@@ -273,23 +364,33 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad repo id")
 		return
 	}
+	u, _ := auth.UserFrom(r.Context())
 	rootDir := strings.Trim(r.URL.Query().Get("rootDir"), "/")
-	plan, cfg, head, _, err := s.deploy.Plan(r.Context(), repoID, rootDir)
+	plan, cfg, head, _, err := s.deploy.Plan(r.Context(), u.WorkspaceID, repoID, rootDir)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
+	kind := domain.AppKindWeb
+	if cfg != nil && cfg.Kind != nil && *cfg.Kind == string(domain.AppKindJob) {
+		kind = domain.AppKindJob
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"config":       cfg,
-		"framework":    plan.Framework,
-		"builder":      plan.Builder,
-		"buildCommand": plan.BuildCommand,
-		"startCommand": plan.StartCommand,
-		"outputDir":    plan.OutputDir,
-		"port":         plan.Port,
-		"notes":        plan.Notes,
-		"headSha":      head.SHA,
-		"headMessage":  head.Message,
+		"config":        cfg,
+		"framework":     plan.Framework,
+		"builder":       plan.Builder,
+		"buildCommand":  plan.BuildCommand,
+		"startCommand":  plan.StartCommand,
+		"outputDir":     plan.OutputDir,
+		"port":          plan.Port,
+		"notes":         plan.Notes,
+		"headSha":       head.SHA,
+		"headMessage":   head.Message,
+		"runtime":       plan.Runtime.OrDefault(),
+		"runtimeReason": plan.RuntimeReason,
+		"staticMode":    plan.StaticMode,
+		"adapter":       plan.Adapter,
+		"runtimes":      s.deploy.RuntimeChoices(string(plan.Framework), domain.Builder(plan.Builder), kind, cfg != nil && cfg.Redis != nil && *cfg.Redis),
 	})
 }
 
@@ -297,11 +398,7 @@ func (s *Server) handlePlan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFrom(r.Context())
-	owner := u.ID
-	if u.IsAdmin() {
-		owner = ""
-	}
-	apps, err := s.store.ListApps(r.Context(), owner)
+	apps, err := s.store.ListApps(r.Context(), u.WorkspaceID)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -335,11 +432,20 @@ type createAppBody struct {
 	Kind           string `json:"kind"`
 	Schedule       string `json:"schedule"`
 	TimeoutMinutes int    `json:"timeoutMinutes"`
-	// Add-ons and jobs at creation, usually from the repo's runway.json.
+	// Tier "standard" (default, Fargate Spot) or "reliable" (on-demand Fargate).
+	Tier string `json:"tier"`
+	// Add-ons and jobs at creation, usually from the repo's settings file.
 	WantCache            bool      `json:"wantCache"`
 	WantStorage          bool      `json:"wantStorage"`
 	StorageRetentionDays int       `json:"storageRetentionDays"`
 	Jobs                 []jobBody `json:"jobs"`
+	// Runtime "static" | "serverless" | "container" (default). StaticMode
+	// "spa" | "pages" goes with static. DetectedRuntime and RuntimeReason
+	// are what the plan said, kept on the app.
+	Runtime         string `json:"runtime"`
+	StaticMode      string `json:"staticMode"`
+	DetectedRuntime string `json:"detectedRuntime"`
+	RuntimeReason   string `json:"runtimeReason"`
 }
 
 func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
@@ -353,8 +459,9 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		Name: strings.TrimSpace(b.Name), RepoID: b.RepoID, RootDir: b.RootDir, Builder: domain.Builder(b.Builder),
 		Framework: b.Framework, BuildCommand: b.BuildCommand, StartCommand: b.StartCommand, OutputDir: b.OutputDir,
 		Port: b.Port, HealthPath: b.HealthPath, CPU: b.CPU, MemoryMB: b.MemoryMB, Replicas: b.Replicas, WantDatabase: b.WantDatabase, RequireAuth: b.RequireAuth,
-		Kind: domain.AppKind(b.Kind), Schedule: b.Schedule, TimeoutMinutes: b.TimeoutMinutes,
+		Kind: domain.AppKind(b.Kind), Schedule: b.Schedule, TimeoutMinutes: b.TimeoutMinutes, Tier: domain.AppTier(b.Tier),
 		WantCache: b.WantCache, WantStorage: b.WantStorage, StorageRetentionDays: b.StorageRetentionDays, Jobs: jobInputs(b.Jobs),
+		Runtime: domain.Runtime(b.Runtime), StaticMode: b.StaticMode, DetectedRuntime: domain.Runtime(b.DetectedRuntime), RuntimeReason: b.RuntimeReason,
 	})
 	if err != nil {
 		if app.ID != "" {
@@ -374,28 +481,32 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 // failValidation treats unknown errors from create/update as user errors,
 // since almost all of them are: bad name, bad sizing, unreachable repo.
 func (s *Server) failValidation(w http.ResponseWriter, err error) {
+	var blocked *deploy.BillingBlocked
 	switch {
+	case errors.As(err, &blocked):
+		s.fail(w, err)
 	case errors.Is(err, store.ErrConflict), errors.Is(err, deploy.ErrGitHubMissing), errors.Is(err, deploy.ErrAWSUnavailable),
-		errors.Is(err, deploy.ErrRepoNotAllowed), errors.Is(err, deploy.ErrAuthUnavailable), errors.Is(err, deploy.ErrPublicNeedsAdmin):
+		errors.Is(err, deploy.ErrNoInstallation), errors.Is(err, deploy.ErrAuthUnavailable), errors.Is(err, deploy.ErrPublicNeedsAdmin),
+		errors.Is(err, deploy.ErrEdgeUnavailable), errors.Is(err, deploy.ErrNoServer), errors.Is(err, deploy.ErrRedisNeedsContainer):
 		s.fail(w, err)
 	default:
 		writeError(w, http.StatusBadRequest, err.Error())
 	}
 }
 
-// withApp loads the app from {name} and enforces ownership.
+// withApp loads the app named {name} in the caller's workspace. Membership
+// of the workspace is the whole check: every member can see and manage its
+// apps; an app in another workspace does not exist as far as the caller is
+// concerned.
 func (s *Server) withApp(h func(w http.ResponseWriter, r *http.Request, app domain.App)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFrom(r.Context())
-		app, err := s.store.GetAppByName(r.Context(), r.PathValue("name"))
+		app, err := s.store.GetAppByName(r.Context(), u.WorkspaceID, r.PathValue("name"))
 		if err != nil {
 			s.fail(w, err)
 			return
 		}
-		if app.OwnerID != u.ID && !u.IsAdmin() {
-			writeError(w, http.StatusNotFound, "not found")
-			return
-		}
+		telemetry.SetAttributes(r.Context(), attribute.String("app.slug", app.Slug))
 		h(w, r, app)
 	})
 }
@@ -416,6 +527,9 @@ type updateAppBody struct {
 	MemoryMB     *int    `json:"memoryMb"`
 	Replicas     *int    `json:"replicas"`
 	RequireAuth  *bool   `json:"requireAuth"`
+	Tier         *string `json:"tier"`
+	Runtime      *string `json:"runtime"`
+	StaticMode   *string `json:"staticMode"`
 }
 
 func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request, app domain.App) {
@@ -433,9 +547,42 @@ func (s *Server) handleUpdateApp(w http.ResponseWriter, r *http.Request, app dom
 		bd := domain.Builder(*b.Builder)
 		in.Builder = &bd
 	}
+	if b.Tier != nil {
+		t := domain.AppTier(*b.Tier)
+		if !t.Valid() {
+			writeError(w, http.StatusBadRequest, "tier must be standard or reliable")
+			return
+		}
+		in.Tier = &t
+	}
+	if b.Runtime != nil {
+		rt := domain.Runtime(*b.Runtime)
+		if !rt.Valid() {
+			writeError(w, http.StatusBadRequest, "runtime must be static, serverless or container")
+			return
+		}
+		in.Runtime = &rt
+		in.StaticMode = b.StaticMode
+	}
 	updated, err := s.deploy.UpdateApp(r.Context(), u, app, in)
 	if err != nil {
 		s.failValidation(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.toApp(r, updated))
+}
+
+// handleDismissRuntimeNotice clears the banner about a deployment that
+// moved the app to a container.
+func (s *Server) handleDismissRuntimeNotice(w http.ResponseWriter, r *http.Request, app domain.App) {
+	u, _ := auth.UserFrom(r.Context())
+	if err := s.deploy.DismissRuntimeNotice(r.Context(), u, app); err != nil {
+		s.fail(w, err)
+		return
+	}
+	updated, err := s.store.GetAppByID(r.Context(), app.ID)
+	if err != nil {
+		s.fail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.toApp(r, updated))
@@ -459,7 +606,7 @@ func (s *Server) handleDeploy(w http.ResponseWriter, r *http.Request, app domain
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, toDeployment(d))
+	writeJSON(w, http.StatusAccepted, s.toDeployment(d))
 }
 
 func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request, app domain.App) {
@@ -470,7 +617,7 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request, a
 	}
 	out := make([]deploymentJSON, 0, len(deps))
 	for _, d := range deps {
-		out = append(out, toDeployment(d))
+		out = append(out, s.toDeployment(d))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -489,7 +636,7 @@ func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request, app
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toDeployment(d))
+	writeJSON(w, http.StatusOK, s.toDeployment(d))
 }
 
 func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request, app domain.App) {
@@ -504,7 +651,25 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request, app doma
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, toDeployment(d))
+	writeJSON(w, http.StatusAccepted, s.toDeployment(d))
+}
+
+// handleOverrideScan deploys a commit the security scan stopped, with the
+// class that stopped it demoted to a warning for that one build. Workspace
+// admins and owners only.
+func (s *Server) handleOverrideScan(w http.ResponseWriter, r *http.Request, app domain.App) {
+	u, _ := auth.UserFrom(r.Context())
+	target, err := s.deploymentFrom(r, app)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	d, err := s.deploy.OverrideScan(r.Context(), u, app, target)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, s.toDeployment(d))
 }
 
 func (s *Server) handleCancelDeployment(w http.ResponseWriter, r *http.Request, app domain.App) {
@@ -519,7 +684,7 @@ func (s *Server) handleCancelDeployment(w http.ResponseWriter, r *http.Request, 
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, toDeployment(d))
+	writeJSON(w, http.StatusAccepted, s.toDeployment(d))
 }
 
 func (s *Server) handleBuildLogs(w http.ResponseWriter, r *http.Request, app domain.App) {
@@ -693,258 +858,12 @@ func (s *Server) handleDisableCache(w http.ResponseWriter, r *http.Request, app 
 // --- audit -------------------------------------------------------------------
 
 func (s *Server) handleAppAudit(w http.ResponseWriter, r *http.Request, app domain.App) {
-	evs, err := s.store.ListAudit(r.Context(), app.ID, 200)
+	evs, err := s.store.ListAudit(r.Context(), app.WorkspaceID, app.ID, 200)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toAudit(evs))
-}
-
-// --- admin -------------------------------------------------------------------
-
-func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
-	users, err := s.store.ListUsers(r.Context())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	out := make([]userJSON, 0, len(users))
-	for _, u := range users {
-		out = append(out, toUser(u, true))
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) handleAdminSetRole(w http.ResponseWriter, r *http.Request) {
-	actor, _ := auth.UserFrom(r.Context())
-	var b struct {
-		Role string `json:"role"`
-	}
-	if err := decode(w, r, &b); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	role := domain.Role(b.Role)
-	if role != domain.RoleAdmin && role != domain.RoleMember {
-		writeError(w, http.StatusBadRequest, "role must be member or admin")
-		return
-	}
-	id := r.PathValue("id")
-	if id == actor.ID && role != domain.RoleAdmin {
-		writeError(w, http.StatusBadRequest, "you cannot remove your own admin role")
-		return
-	}
-	if err := s.store.SetUserRole(r.Context(), id, role); err != nil {
-		s.fail(w, err)
-		return
-	}
-	_ = s.store.Audit(r.Context(), domain.AuditEvent{ActorID: actor.ID, ActorEmail: actor.Email, Action: "user.role", Detail: map[string]any{"user": id, "role": role}})
-	u, err := s.store.GetUser(r.Context(), id)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, toUser(u, true))
-}
-
-func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	evs, err := s.store.ListAudit(r.Context(), "", limit)
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, toAudit(evs))
-}
-
-// --- admin: repository allowlist ---------------------------------------------
-
-type allowRuleJSON struct {
-	Pattern string    `json:"pattern"`
-	Note    string    `json:"note"`
-	AddedBy string    `json:"addedBy"`
-	AddedAt time.Time `json:"addedAt"`
-}
-
-func (s *Server) writeAllowlist(w http.ResponseWriter, r *http.Request) {
-	rules, err := s.store.ListAllowlist(r.Context())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	out := make([]allowRuleJSON, 0, len(rules))
-	for _, ru := range rules {
-		out = append(out, allowRuleJSON{Pattern: ru.Pattern, Note: ru.Note, AddedBy: ru.AddedBy, AddedAt: ru.AddedAt})
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) handleAdminAllowlist(w http.ResponseWriter, r *http.Request) {
-	s.writeAllowlist(w, r)
-}
-
-func (s *Server) handleAdminAddAllow(w http.ResponseWriter, r *http.Request) {
-	actor, _ := auth.UserFrom(r.Context())
-	var b struct {
-		Pattern string `json:"pattern"`
-		Note    string `json:"note"`
-	}
-	if err := decode(w, r, &b); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	pattern := strings.TrimSpace(b.Pattern)
-	if err := domain.ValidAllowPattern(pattern); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := s.store.AddAllowlist(r.Context(), pattern, strings.TrimSpace(b.Note), actor.Email); err != nil {
-		s.fail(w, err)
-		return
-	}
-	_ = s.store.Audit(r.Context(), domain.AuditEvent{ActorID: actor.ID, ActorEmail: actor.Email, Action: "allowlist.add", Detail: map[string]any{"pattern": pattern, "note": b.Note}})
-	s.writeAllowlist(w, r)
-}
-
-func (s *Server) handleAdminRemoveAllow(w http.ResponseWriter, r *http.Request) {
-	actor, _ := auth.UserFrom(r.Context())
-	pattern := r.PathValue("pattern")
-	if err := s.store.RemoveAllowlist(r.Context(), pattern); err != nil {
-		s.fail(w, err)
-		return
-	}
-	_ = s.store.Audit(r.Context(), domain.AuditEvent{ActorID: actor.ID, ActorEmail: actor.Email, Action: "allowlist.remove", Detail: map[string]any{"pattern": pattern}})
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// handleRepoRequest: a member asks for a repository to be made deployable.
-func (s *Server) handleRepoRequest(w http.ResponseWriter, r *http.Request) {
-	actor, _ := auth.UserFrom(r.Context())
-	repoID, err := strconv.ParseInt(r.PathValue("repoId"), 10, 64)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad repo id")
-		return
-	}
-	var b struct {
-		Note string `json:"note"`
-	}
-	if r.ContentLength != 0 {
-		if err := decode(w, r, &b); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	if err := s.deploy.RequestRepo(r.Context(), actor, repoID, b.Note); err != nil {
-		s.fail(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-type allowRequestJSON struct {
-	Repo  string    `json:"repo"`
-	By    string    `json:"by"`
-	Note  string    `json:"note"`
-	At    time.Time `json:"at"`
-	Count int       `json:"count"`
-}
-
-func (s *Server) handleAdminAllowRequests(w http.ResponseWriter, r *http.Request) {
-	reqs, err := s.deploy.AllowRequests(r.Context())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	out := make([]allowRequestJSON, 0, len(reqs))
-	for _, q := range reqs {
-		out = append(out, allowRequestJSON{Repo: q.Repo, By: q.By, Note: q.Note, At: q.At, Count: q.Count})
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) handleAdminDismissRequest(w http.ResponseWriter, r *http.Request) {
-	actor, _ := auth.UserFrom(r.Context())
-	var b struct {
-		Repo string `json:"repo"`
-	}
-	if err := decode(w, r, &b); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := s.deploy.DismissRequest(r.Context(), actor, b.Repo); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// --- admin: scan allow list --------------------------------------------------
-
-type scanAllowJSON struct {
-	ID      string    `json:"id"`
-	Note    string    `json:"note"`
-	AddedBy string    `json:"addedBy"`
-	AddedAt time.Time `json:"addedAt"`
-}
-
-func (s *Server) writeScanAllowlist(w http.ResponseWriter, r *http.Request) {
-	rules, err := s.store.ListScanAllowlist(r.Context())
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	out := make([]scanAllowJSON, 0, len(rules))
-	for _, ru := range rules {
-		out = append(out, scanAllowJSON{ID: ru.ID, Note: ru.Note, AddedBy: ru.AddedBy, AddedAt: ru.AddedAt})
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (s *Server) handleAdminScanAllowlist(w http.ResponseWriter, r *http.Request) {
-	s.writeScanAllowlist(w, r)
-}
-
-func (s *Server) handleAdminAddScanAllow(w http.ResponseWriter, r *http.Request) {
-	actor, _ := auth.UserFrom(r.Context())
-	var b struct {
-		ID   string `json:"id"`
-		Note string `json:"note"`
-		// Where the admin was when they allowed it, for the audit trail.
-		AppName    string `json:"appName"`
-		Deployment int    `json:"deployment"`
-	}
-	if err := decode(w, r, &b); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if err := domain.ValidScanAllowID(b.ID); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	id := domain.NormalizeScanAllowID(b.ID)
-	if err := s.store.AddScanAllow(r.Context(), id, strings.TrimSpace(b.Note), actor.Email); err != nil {
-		s.fail(w, err)
-		return
-	}
-	detail := map[string]any{"id": id, "note": b.Note}
-	if b.AppName != "" {
-		detail["app"] = b.AppName
-		detail["deployment"] = b.Deployment
-	}
-	_ = s.store.Audit(r.Context(), domain.AuditEvent{ActorID: actor.ID, ActorEmail: actor.Email, Action: "scan.allow", AppName: b.AppName, Detail: detail})
-	s.writeScanAllowlist(w, r)
-}
-
-func (s *Server) handleAdminRemoveScanAllow(w http.ResponseWriter, r *http.Request) {
-	actor, _ := auth.UserFrom(r.Context())
-	id := domain.NormalizeScanAllowID(r.PathValue("id"))
-	if err := s.store.RemoveScanAllow(r.Context(), id); err != nil {
-		s.fail(w, err)
-		return
-	}
-	_ = s.store.Audit(r.Context(), domain.AuditEvent{ActorID: actor.ID, ActorEmail: actor.Email, Action: "scan.unallow", Detail: map[string]any{"id": id}})
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func jobInputs(bodies []jobBody) []deploy.JobInput {

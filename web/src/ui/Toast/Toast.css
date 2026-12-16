@@ -24,6 +24,14 @@
   background: var(--bad);
   color: #fff;
 }
+.toast__ref {
+  display: block;
+  margin-top: 3px;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  opacity: 0.75;
+  overflow-wrap: anywhere;
+}
 .toast__close {
   background: none;
   border: 0;

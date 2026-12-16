@@ -1,9 +1,9 @@
 package stacks
 
 import (
-	"runway/infra/internal/config"
-	iconst "runway/infra/internal/constructs"
-	"runway/infra/internal/outputs"
+	"airstrip/infra/internal/config"
+	iconst "airstrip/infra/internal/constructs"
+	"airstrip/infra/internal/outputs"
 
 	"github.com/aws/aws-cdk-go/awscdk/v2"
 	"github.com/aws/aws-cdk-go/awscdk/v2/awscertificatemanager"
@@ -24,7 +24,7 @@ type CertStack struct {
 // NewCertStack requests the one wildcard certificate the whole platform uses:
 // {BaseDomain} plus *.{BaseDomain}. ACM public certificates cost nothing.
 //
-// Validation is by DNS, and the record lives in Cloudflare, so the first
+// Validation is by DNS, and the record lives at your DNS provider, so the first
 // deploy pauses at this stack until the validation CNAME exists. Get it with:
 //
 //	aws acm describe-certificate --certificate-arn <arn> \
@@ -50,7 +50,7 @@ func NewCertStack(scope constructs.Construct, id string, props *CertStackProps) 
 
 	awscdk.NewCfnOutput(stack, jsii.String("CertificateArn"), &awscdk.CfnOutputProps{
 		Value:       cert.CertificateArn(),
-		Description: jsii.String("Wildcard certificate for " + props.Core.BaseDomain + "; validation CNAME must be added in Cloudflare (DNS only)"),
+		Description: jsii.String("Wildcard certificate for " + props.Core.BaseDomain + "; add the validation CNAME at your DNS provider (a plain DNS record, no proxy)"),
 	})
 
 	return &CertStack{Stack: stack, CertificateArn: *cert.CertificateArn()}

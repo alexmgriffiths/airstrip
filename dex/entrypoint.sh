@@ -8,7 +8,13 @@ set -euo pipefail
 export DEX_HTTP_ADDR="${DEX_HTTP_ADDR:-0.0.0.0:5556}"
 export DEX_GRPC_ADDR="${DEX_GRPC_ADDR:-0.0.0.0:5557}"
 export DEX_GOOGLE_REDIRECT="${DEX_GOOGLE_REDIRECT:-${DEX_ISSUER}/callback}"
-export DEX_ALLOWED_DOMAIN="${DEX_ALLOWED_DOMAIN:-fufild.com}"
+# DEX_ALLOWED_DOMAIN (optional) pins sign-in to one Google Workspace domain;
+# unset, any Google account can sign in to an app that requires it.
+export DEX_HOSTED_DOMAINS=""
+if [[ -n "${DEX_ALLOWED_DOMAIN:-}" ]]; then
+  DEX_HOSTED_DOMAINS="$(printf '    hostedDomains:\n    - %s' "$DEX_ALLOWED_DOMAIN")"
+  export DEX_HOSTED_DOMAINS
+fi
 
 envsubst < /etc/dex/config.tmpl.yaml > /etc/dex/config.yaml
 exec dex serve /etc/dex/config.yaml

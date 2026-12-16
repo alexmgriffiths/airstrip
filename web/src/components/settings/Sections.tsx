@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react'
-import type { App, Builder, Cpu, EnvVar, Replicas, UpdateApp } from '../../api/types'
+import { Link } from 'react-router-dom'
+import type { App, Builder, Cpu, EnvVar, Replicas, Runtime, UpdateApp } from '../../api/types'
+import { useFlag } from '../../lib/features'
+import { setting } from '../../lib/format'
+import { atCeiling, cpuLabel, memoryLabel, reliableLimits } from '../../lib/limits'
+import { choiceFor, hasServer, runtimeHint, runtimeLabel } from '../../lib/runtime'
+import { useMeta } from '../../lib/session'
+import { useProduct } from '../../lib/product'
 import { dateTime, relativeTime } from '../../lib/time'
 import { ConfirmButton } from '../../ui/Actions/ConfirmButton'
 import { Button } from '../../ui/Button/Button'
@@ -10,7 +17,9 @@ import { Input, Select, Textarea } from '../../ui/Form/Input'
 import { Switch } from '../../ui/Form/Switch'
 import { SkeletonTable } from '../../ui/Skeleton/Skeleton'
 import { Table } from '../../ui/Table/Table'
+import { CeilingNote } from './CeilingNote'
 import { SettingsCard, useSectionForm } from './SettingsCard'
+import { TierControl } from './TierControl'
 
 export type SaveApp = (patch: UpdateApp) => Promise<void>
 
@@ -61,17 +70,19 @@ export function GeneralSection({ app, onSave }: { app: App; onSave: SaveApp }) {
 // ---------- Build ----------
 
 export function BuildSection({ app, onSave }: { app: App; onSave: SaveApp }) {
+  const product = useProduct()
   const f = useSectionForm(
-    { builder: app.builder, buildCommand: app.buildCommand, startCommand: app.startCommand, outputDir: app.outputDir, port: app.port },
+    { runtime: app.runtime, builder: app.builder, buildCommand: app.buildCommand, startCommand: app.startCommand, outputDir: app.outputDir, port: app.port },
     app.updatedAt,
   )
   const [saving, setSaving] = useState(false)
   const hint = builderOptions.find((b) => b.value === f.form.builder)?.hint
+  const runtimes: Runtime[] = ['static', 'serverless', 'container']
   return (
     <SettingsCard
       id="build"
       title="Build and run"
-      description="How Runway turns the repository into a running container."
+      description={`How ${product.name} turns the repository into something that serves: static files, functions, or a container.`}
       note="Applies on the next deployment."
       dirty={f.dirty}
       saving={saving}
@@ -85,6 +96,27 @@ export function BuildSection({ app, onSave }: { app: App; onSave: SaveApp }) {
         }
       }}
     >
+      <Field
+        label="How it runs"
+        htmlFor="b-runtime"
+        hint={
+          app.kind === 'job'
+            ? 'A scheduled job runs its command as a container.'
+            : `${f.form.runtime === app.runtime ? '' : 'Saving builds the live commit again for the new runtime. '}${app.detectedRuntime ? `Detected: ${runtimeLabel[app.detectedRuntime]}. ` : ''}${runtimeHint(f.form.runtime, app.framework, app.runtimeReason)}`
+        }
+      >
+        <Select id="b-runtime" value={f.form.runtime} disabled={app.kind === 'job'} onChange={(e) => f.set('runtime', e.target.value as Runtime)}>
+          {runtimes.map((r) => {
+            const c = choiceFor(app.runtimes, r)
+            return (
+              <option key={r} value={r} disabled={!c.ok && r !== app.runtime} title={c.reason}>
+                {runtimeLabel[r]}
+                {!c.ok && r !== app.runtime ? ` — ${c.reason}` : ''}
+              </option>
+            )
+          })}
+        </Select>
+      </Field>
       <Field label="How to build it" htmlFor="b-builder" hint={hint}>
         <Select id="b-builder" value={f.form.builder} onChange={(e) => f.set('builder', e.target.value as Builder)}>
           {builderOptions.map((b) => (
@@ -131,24 +163,24 @@ export function BuildSection({ app, onSave }: { app: App; onSave: SaveApp }) {
 
 // ---------- Sign-in ----------
 
-export function SignInSection({ app, gating, isAdmin, onSave }: { app: App; gating: boolean; isAdmin: boolean; onSave: SaveApp }) {
+export function SignInSection({ app, gating, workspaceAdmin, onSave }: { app: App; gating: boolean; workspaceAdmin: boolean; onSave: SaveApp }) {
   const f = useSectionForm({ requireAuth: app.requireAuth }, app.updatedAt)
   const [saving, setSaving] = useState(false)
   const willRedeploy = f.dirty && app.latestDeployment !== null && app.status === 'active'
-  // Every app requires sign-in unless an admin decides otherwise: a member
-  // can turn it on, never off.
-  const locked = gating && app.requireAuth && !isAdmin
+  // Every app requires sign-in unless a workspace admin decides otherwise: a
+  // member can turn it on, never off.
+  const locked = gating && app.requireAuth && !workspaceAdmin
   return (
     <SettingsCard
       id="signin"
       title="Sign-in"
-      description="Every app is behind a fufild.com Google sign-in unless an admin makes it public. The app receives the signed-in person's email in a header."
+      description="Every app is behind sign-in unless an admin makes it public. The app receives the signed-in person's email in a header."
       tone={willRedeploy ? 'info' : 'default'}
       note={
         willRedeploy
           ? `Saving redeploys ${app.name} right away so the change takes effect. It stays reachable during the rollout.${f.form.requireAuth ? ' The very first sign-in can take a minute to start working.' : ' Anyone on the internet will be able to open it.'}`
           : locked
-            ? 'Making an app public is an admin action. Ask an admin if this app should be reachable without signing in.'
+            ? "Making an app public is a workspace admin's call. Ask a workspace admin if this app should be reachable without signing in."
             : 'Changing this redeploys the app.'
       }
       dirty={f.dirty}
@@ -173,8 +205,8 @@ export function SignInSection({ app, gating, isAdmin, onSave }: { app: App; gati
         onChange={(v) => f.set('requireAuth', v)}
         label="Require sign-in"
         hint={
-          isAdmin
-            ? 'Off makes the app reachable by anyone on the internet. Only admins can do that, and it is recorded in the activity log. Sign-in fails in Firefox private windows; that is a browser limitation.'
+          workspaceAdmin
+            ? 'Off makes the app reachable by anyone on the internet. Only workspace admins can do that, and it is recorded in the activity log. Sign-in fails in Firefox private windows; that is a browser limitation.'
             : 'Visitors must sign in before the app answers. Sign-in fails in Firefox private windows; that is a browser limitation.'
         }
       />
@@ -185,13 +217,24 @@ export function SignInSection({ app, gating, isAdmin, onSave }: { app: App; gati
 // ---------- Size ----------
 
 export function SizeSection({ app, onSave }: { app: App; onSave: SaveApp }) {
-  const f = useSectionForm({ cpu: app.cpu, memoryMb: app.memoryMb, replicas: app.replicas }, app.updatedAt)
+  const f = useSectionForm({ cpu: app.cpu, memoryMb: app.memoryMb, replicas: app.replicas, tier: app.tier ?? 'standard' }, app.updatedAt)
   const [saving, setSaving] = useState(false)
+  // Without the flag, every app is Standard and the control stays out of sight.
+  const tierFlag = useFlag('reliable-tier')
+  const meta = useMeta()
+  const max = app.limits
+  // What Reliable would allow instead, for the controls already at their ceiling.
+  const up = tierFlag ? reliableLimits(meta, app) : null
+  const ceilings = app.kind === 'job' ? `${cpuLabel(max.cpu)} and ${memoryLabel(max.memoryMb)}` : `${cpuLabel(max.cpu)}, ${memoryLabel(max.memoryMb)} and ${max.replicas} ${max.replicas === 1 ? 'instance' : 'instances'}`
   return (
     <SettingsCard
       id="size"
       title="Size and scale"
-      description={app.kind === 'job' ? 'What each run gets. Ceilings are 1 vCPU and 2 GB.' : 'Defaults are enough for most internal tools. Ceilings are 1 vCPU, 2 GB and 2 instances.'}
+      description={
+        app.kind === 'job'
+          ? `What each run gets. On ${app.tier === 'reliable' ? 'Reliable' : 'Standard'} the ceilings are ${ceilings}.`
+          : `Defaults are enough for most internal tools. On ${app.tier === 'reliable' ? 'Reliable' : 'Standard'} the ceilings are ${ceilings}.`
+      }
       note="Saving redeploys the app right away with its current image, so the new size (or zero instances) takes effect now."
       dirty={f.dirty}
       saving={saving}
@@ -206,29 +249,60 @@ export function SizeSection({ app, onSave }: { app: App; onSave: SaveApp }) {
       }}
     >
       <div className="grid-3">
-        <Field label="CPU" htmlFor="s-cpu">
+        <Field label="CPU" htmlFor="s-cpu" hint={up && atCeiling(f.form.cpu, max.cpu) ? <CeilingNote>{cpuLabel(up.cpu)}</CeilingNote> : undefined}>
           <Select id="s-cpu" value={f.form.cpu} onChange={(e) => f.set('cpu', Number(e.target.value) as Cpu)}>
-            <option value={256}>¼ vCPU</option>
-            <option value={512}>½ vCPU</option>
-            <option value={1024}>1 vCPU</option>
+            <option value={256} disabled={max.cpu < 256}>
+              ¼ vCPU
+            </option>
+            <option value={512} disabled={max.cpu < 512}>
+              ½ vCPU
+            </option>
+            <option value={1024} disabled={max.cpu < 1024}>
+              1 vCPU
+            </option>
           </Select>
         </Field>
-        <Field label="Memory" htmlFor="s-mem">
+        <Field label="Memory" htmlFor="s-mem" hint={up && atCeiling(f.form.memoryMb, max.memoryMb) ? <CeilingNote>{memoryLabel(up.memoryMb)}</CeilingNote> : undefined}>
           <Select id="s-mem" value={f.form.memoryMb} onChange={(e) => f.set('memoryMb', Number(e.target.value))}>
-            <option value={512}>512 MB</option>
-            <option value={1024}>1 GB</option>
-            <option value={2048}>2 GB</option>
+            <option value={512} disabled={max.memoryMb < 512}>
+              512 MB
+            </option>
+            <option value={1024} disabled={max.memoryMb < 1024}>
+              1 GB
+            </option>
+            <option value={2048} disabled={max.memoryMb < 2048}>
+              2 GB
+            </option>
           </Select>
         </Field>
         {app.kind !== 'job' && (
-        <Field label="Instances" htmlFor="s-rep" hint="0 pauses the app without deleting it. 2 gives zero-downtime restarts.">
-          <Select id="s-rep" value={f.form.replicas} onChange={(e) => f.set('replicas', Number(e.target.value) as Replicas)}>
-            <option value={0}>0 (paused)</option>
-            <option value={1}>1</option>
-            <option value={2}>2</option>
-          </Select>
-        </Field>
+          <Field
+            label="Instances"
+            htmlFor="s-rep"
+            hint={
+              up && atCeiling(f.form.replicas, max.replicas) ? (
+                <CeilingNote>{up.replicas} instances</CeilingNote>
+              ) : (
+                '0 pauses the app without deleting it. 2 gives zero-downtime restarts.'
+              )
+            }
+          >
+            <Select id="s-rep" value={f.form.replicas} onChange={(e) => f.set('replicas', Number(e.target.value) as Replicas)}>
+              <option value={0}>0 (paused)</option>
+              <option value={1} disabled={max.replicas < 1}>
+                1
+              </option>
+              <option value={2} disabled={max.replicas < 2}>
+                2
+              </option>
+            </Select>
+          </Field>
         )}
+      </div>
+      <div id="tier">
+        <Field label="Tier" hint={app.runtime === 'serverless' ? 'Standard lets the app go cold between requests; Reliable keeps one copy warm so nobody waits.' : app.runtime === 'static' ? 'A static site is served from the edge on every tier.' : 'Standard runs on spare capacity and may restart now and then; Reliable stays on dedicated capacity.'}>
+          {tierFlag && <TierControl value={f.form.tier} onChange={(v) => f.set('tier', v)} runtime={app.runtime} />}
+        </Field>
       </div>
     </SettingsCard>
   )
@@ -294,7 +368,7 @@ export function VariablesSection({
     <SettingsCard
       id="variables"
       title="Variables"
-      description="Environment variables for the running app. Values are encrypted the moment you save them and never shown again, so keep your own copy."
+      description="Environment variables for builds and the running app. Public frontend variables are embedded in the built site. Values are encrypted the moment you save them and never shown again, so keep your own copy."
       note="Applies on the next deployment."
       actions={
         <>
@@ -386,8 +460,8 @@ export function NotificationsSection({ app, configured, onChange }: { app: App; 
     <SettingsCard
       id="notifications"
       title="Notifications"
-      description="Deployment updates for every app go to the sandbox Slack channel an admin set up: started, live, failed and rolled back, with the commit and phases."
-      note={configured ? 'The channel is configured under Admin.' : 'No Slack channel is configured yet; an admin can add one under Admin → Deploy notifications.'}
+      description="Deployment updates for every app in the workspace go to the Slack channel an admin set up: started, live, failed and rolled back, with the commit and phases."
+      note={configured ? 'The channel is configured under Workspace settings → Notifications.' : 'No Slack channel is configured yet; an admin can add one under Workspace settings → Notifications.'}
     >
       <Switch
         checked={on}
@@ -433,6 +507,10 @@ export function AddOnsSection({
   onFlushCache?: () => Promise<void>
   onStorage: (enable: boolean, retentionDays: number) => Promise<void>
 }) {
+  const meta = useMeta()
+  const tierFlag = useFlag('reliable-tier')
+  // What Reliable would give the database, when the app is still on Standard.
+  const dbUpgrade = tierFlag ? reliableLimits(meta, app) : null
   const [busy, setBusy] = useState<string | null>(null)
   const [days, setDays] = useState<number>(app.hasStorage ? app.storageRetentionDays : 90)
   const locked = app.status === 'deleting'
@@ -445,6 +523,11 @@ export function AddOnsSection({
     }
   }
   const retentionChanged = app.hasStorage && days !== app.storageRetentionDays
+  // What the runtime rules out, said on the control rather than hidden.
+  const noServer = !hasServer(app.runtime)
+  const noRedis = app.runtime !== 'container'
+  const noServerWhy = 'A static site runs nothing to hand this to. Switch the app to Serverless or Container under Build and run to add it.'
+  const noRedisWhy = 'Redis runs inside a server. Switch this app to Container under Build and run to add it.'
 
   return (
     <SettingsCard
@@ -454,7 +537,7 @@ export function AddOnsSection({
       note="Adding, removing or flushing an add-on redeploys the app and is recorded in the activity log."
     >
       <div className="addons">
-        <div className="addon">
+        <div className={`addon${app.hasDatabase ? ' addon--wide' : ''}`}>
           <div className="addon__text">
             <span className="addon__name">
               Postgres {app.hasDatabase && <Chip tone="ok">Attached</Chip>}
@@ -462,8 +545,7 @@ export function AddOnsSection({
             <span className="addon__desc">
               {app.hasDatabase ? (
                 <>
-                  Its own database and role on the sandbox server, as <code>DATABASE_URL</code>. Need to look inside? Ask an admin for a
-                  bastion tunnel.
+                  Your own Postgres database, as <code>DATABASE_URL</code>. Browse it on the <Link to={`/apps/${app.name}/database`}>Database tab</Link>.
                 </>
               ) : (
                 <>
@@ -472,13 +554,43 @@ export function AddOnsSection({
                 </>
               )}
             </span>
+            {app.hasDatabase && app.database && (
+              <>
+                <div className="addon__facts addon__facts--4">
+                  <div>
+                    <span className="addon__fact-l">Connections</span>
+                    <span className="addon__fact-v">{app.limits.dbConnections}</span>
+                  </div>
+                  <div>
+                    <span className="addon__fact-l">Storage</span>
+                    <span className="addon__fact-v">{app.limits.dbStorageGb} GB</span>
+                  </div>
+                  <div>
+                    <span className="addon__fact-l">Statement time</span>
+                    <span className="addon__fact-v">{setting(app.database.limits.statementTimeout)}</span>
+                  </div>
+                  <div>
+                    <span className="addon__fact-l">Idle transaction</span>
+                    <span className="addon__fact-v">{setting(app.database.limits.idleTransaction)}</span>
+                  </div>
+                </div>
+                {dbUpgrade && (
+                  <span className="addon__more">
+                    <CeilingNote to={`/apps/${app.name}/settings#tier`}>
+                      {dbUpgrade.dbConnections} connections and {dbUpgrade.dbStorageGb} GB
+                    </CeilingNote>
+                  </span>
+                )}
+              </>
+            )}
           </div>
           <div className="addon__actions">
             {!app.hasDatabase && (
-              <Button size="sm" variant="primary" loading={busy === 'db'} disabled={locked} onClick={() => void run('db', onProvisionDatabase)}>
+              <Button size="sm" variant="primary" loading={busy === 'db'} disabled={locked || noServer} title={noServer ? noServerWhy : undefined} onClick={() => void run('db', onProvisionDatabase)}>
                 Create database
               </Button>
             )}
+            {!app.hasDatabase && noServer && <span className="small dim">{noServerWhy}</span>}
           </div>
         </div>
 
@@ -532,9 +644,12 @@ export function AddOnsSection({
                 <ConfirmButton label="Remove Redis" variant="danger" question="Remove Redis and redeploy?" disabled={locked || busy === 'cache'} onConfirm={() => run('cache', () => onCache(false))} />
               </>
             ) : (
-              <Button size="sm" loading={busy === 'cache'} disabled={locked} onClick={() => void run('cache', () => onCache(true))}>
-                Add Redis
-              </Button>
+              <>
+                <Button size="sm" loading={busy === 'cache'} disabled={locked || busy === 'cache' || noRedis} title={noRedis ? noRedisWhy : undefined} onClick={() => void run('cache', () => onCache(true))}>
+                  Add Redis
+                </Button>
+                {noRedis && <span className="small dim">{noRedisWhy}</span>}
+              </>
             )}
           </div>
         </div>

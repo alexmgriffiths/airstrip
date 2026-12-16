@@ -8,7 +8,7 @@ const meta = {
   title: 'Screens/Apps',
   component: AppsBoard,
   parameters: { layout: 'fullscreen' },
-  args: { apps: [fx.echoBuilding, fx.hello, { ...fx.echo, id: 'a3', name: 'sandbox-invoices', url: 'https://sandbox-invoices.sandbox.fufild.com', framework: 'vite', requireAuth: false, latestDeployment: fx.rolloutFailedDeployment }] },
+  args: { apps: [fx.echoBuilding, fx.hello, { ...fx.echo, id: 'a3', name: 'invoices', slug: 'invoices-9e2f', url: 'https://invoices-9e2f.airstrip.test', framework: 'vite', requireAuth: false, latestDeployment: fx.rolloutFailedDeployment }] },
   render: (args) => (
     <>
       <TopBar crumbs={[]} stage="sandbox" user={fx.admin} onSignOut={() => {}} />
@@ -16,7 +16,7 @@ const meta = {
         <div className="page-head">
           <div>
             <h1>Apps</h1>
-            <p className="small">{args.apps.length} apps across the sandbox</p>
+            <p className="small">{args.apps.length} apps in {fx.admin.workspace.name}</p>
           </div>
           <Button to="/new" variant="primary">
             New app
@@ -32,4 +32,4 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Board: Story = {}
-export const AdminView: Story = { args: { showOwner: true } }
+export const WorkspaceAdminView: Story = { args: { showOwner: true } }

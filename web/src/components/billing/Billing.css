@@ -1,0 +1,80 @@
+.cap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 520px;
+}
+.cap__row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.cap__label {
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--ink-2);
+  flex: none;
+}
+.cap__row .slider {
+  flex: 1;
+}
+.cap__note {
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+.payform {
+  max-width: 520px;
+}
+.payform__stripe:empty {
+  display: none;
+}
+.paycard {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  background: var(--surface-2);
+  max-width: 420px;
+}
+.paycard__brand {
+  font-weight: 600;
+  text-transform: capitalize;
+}
+.paycard__num {
+  letter-spacing: 0.08em;
+}
+.paycard__exp {
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+}
+.billing-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  max-width: 520px;
+}
+.billing-facts > div {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-s);
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.billing-facts .l {
+  font-size: var(--fs-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.billing-facts .v {
+  font-weight: 600;
+}
+@media (max-width: 560px) {
+  .billing-facts {
+    grid-template-columns: 1fr;
+  }
+}

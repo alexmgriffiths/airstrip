@@ -6,7 +6,7 @@ import (
 	"path"
 	"strings"
 
-	"runway/api/internal/domain"
+	"airstrip/api/internal/domain"
 )
 
 // iconCandidates are where web projects keep a favicon, most specific first.

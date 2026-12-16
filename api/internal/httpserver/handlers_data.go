@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"runway/api/internal/auth"
-	"runway/api/internal/awsx"
-	"runway/api/internal/dbview"
-	"runway/api/internal/deploy"
-	"runway/api/internal/domain"
+	"airstrip/api/internal/auth"
+	"airstrip/api/internal/awsx"
+	"airstrip/api/internal/dbview"
+	"airstrip/api/internal/deploy"
+	"airstrip/api/internal/domain"
 )
 
 const (
@@ -30,24 +30,57 @@ const (
 
 // --- database ----------------------------------------------------------------
 
-func (s *Server) handleDBTables(w http.ResponseWriter, r *http.Request, app domain.App) {
+// appDatabaseURL is the app's own connection string, or a 409 when the
+// guard has suspended the database (the role has no connections, so
+// connecting as it would only fail).
+func (s *Server) appDatabaseURL(w http.ResponseWriter, r *http.Request, app domain.App) (string, bool) {
+	if app.DBState == domain.DBStateSuspended {
+		writeError(w, http.StatusConflict, dbSuspendedMessage())
+		return "", false
+	}
 	url, err := s.deploy.DatabaseURL(r.Context(), app)
 	if err != nil {
 		s.fail(w, err)
+		return "", false
+	}
+	return url, true
+}
+
+func dbSuspendedMessage() string {
+	return "The database is suspended. A workspace admin can bring it back with Resume on the Database tab, and it lifts on its own within 24 hours."
+}
+
+// dbTabError maps a failure to reach the app's database to a status: a
+// role with no free connection (a cooldown, or the app holding all of
+// them) is a 409 with a plain reason, anything else a 502.
+func dbTabError(w http.ResponseWriter, app domain.App, err error) {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "too many connections for role") && app.DBState == domain.DBStateCooldown:
+		writeError(w, http.StatusConflict, "The database is cooling down and its one connection is in use. Try again once the cooldown ends.")
+	case strings.Contains(msg, "too many connections for role"):
+		writeError(w, http.StatusConflict, "The app is using every connection its database comes with. Try again in a moment.")
+	default:
+		writeError(w, http.StatusBadGateway, msg)
+	}
+}
+
+func (s *Server) handleDBTables(w http.ResponseWriter, r *http.Request, app domain.App) {
+	url, ok := s.appDatabaseURL(w, r, app)
+	if !ok {
 		return
 	}
 	tables, err := dbview.Tables(r.Context(), url)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		dbTabError(w, app, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, tables)
 }
 
 func (s *Server) handleDBRows(w http.ResponseWriter, r *http.Request, app domain.App) {
-	url, err := s.deploy.DatabaseURL(r.Context(), app)
-	if err != nil {
-		s.fail(w, err)
+	url, ok := s.appDatabaseURL(w, r, app)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -60,7 +93,7 @@ func (s *Server) handleDBRows(w http.ResponseWriter, r *http.Request, app domain
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		dbTabError(w, app, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -92,9 +125,8 @@ func (s *Server) handleDBQuery(w http.ResponseWriter, r *http.Request, app domai
 		writeError(w, http.StatusBadRequest, "that statement is too long")
 		return
 	}
-	url, err := s.deploy.DatabaseURL(r.Context(), app)
-	if err != nil {
-		s.fail(w, err)
+	url, ok := s.appDatabaseURL(w, r, app)
+	if !ok {
 		return
 	}
 	res, qerr := dbview.Query(r.Context(), url, b.SQL, b.Write)
@@ -115,6 +147,10 @@ func (s *Server) handleDBQuery(w http.ResponseWriter, r *http.Request, app domai
 	}
 	s.deploy.Audit(r.Context(), u, action, &app, detail)
 	if qerr != nil {
+		if strings.Contains(qerr.Error(), "too many connections for role") {
+			dbTabError(w, app, qerr)
+			return
+		}
 		writeError(w, http.StatusBadRequest, qerr.Error())
 		return
 	}
@@ -387,5 +423,5 @@ func (s *Server) handleCacheFlush(w http.ResponseWriter, r *http.Request, app do
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, toDeployment(d))
+	writeJSON(w, http.StatusAccepted, s.toDeployment(d))
 }

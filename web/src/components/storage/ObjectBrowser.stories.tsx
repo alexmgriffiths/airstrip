@@ -51,7 +51,7 @@ function Demo({ start = 'uploads/', uploads: initialUploads = [], selected }: { 
       selectedKey={selectedKey}
       onSelect={setSelectedKey}
       detail={detail}
-      previewUrl={detail?.contentType?.startsWith('image/') ? '/fufild-mark.png' : null}
+      previewUrl={detail?.contentType?.startsWith('image/') ? '/favicon.svg' : null}
       checked={checked}
       onCheck={(k, on) =>
         setChecked((s) => {
@@ -99,7 +99,7 @@ const base = {
 
 export const Uploads: Story = { args: base, render: () => <Demo /> }
 export const Root: Story = { args: base, render: () => <Demo start="" /> }
-export const WithDetails: Story = { args: base, render: () => <Demo selected="uploads/logo-fufild.png" /> }
+export const WithDetails: Story = { args: base, render: () => <Demo selected="uploads/logo-acme.png" /> }
 export const Uploading: Story = {
   args: base,
   render: () => (

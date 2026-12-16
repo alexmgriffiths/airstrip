@@ -29,3 +29,8 @@ export function pct(v: number): string {
   if (!Number.isFinite(v)) return ''
   return v < 10 ? v.toFixed(1) : String(Math.round(v))
 }
+
+/** Postgres settings as people read them: "30s" → "30 s", "8MB" → "8 MB", "1min" → "1 min". */
+export function setting(s: string): string {
+  return s.trim().replace(/^(\d+(?:\.\d+)?)\s*([a-zA-Z]+)$/, '$1 $2')
+}

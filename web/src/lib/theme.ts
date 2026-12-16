@@ -1,6 +1,6 @@
 export type Theme = 'system' | 'light' | 'dark'
 
-const KEY = 'runway-theme'
+const KEY = 'airstrip-theme'
 
 export function readTheme(): Theme {
   try {

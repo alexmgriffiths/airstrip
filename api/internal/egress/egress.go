@@ -22,10 +22,10 @@ import (
 	"strings"
 	"time"
 
-	"runway/api/internal/awsx"
-	"runway/api/internal/config"
-	"runway/api/internal/domain"
-	"runway/api/internal/store"
+	"airstrip/api/internal/awsx"
+	"airstrip/api/internal/config"
+	"airstrip/api/internal/domain"
+	"airstrip/api/internal/store"
 )
 
 // ErrUnavailable is returned when the control plane has no AWS clients.
@@ -69,10 +69,13 @@ type Connection struct {
 
 // Report is the Egress tab payload.
 type Report struct {
-	Range       string       `json:"range"`
-	Start       time.Time    `json:"start"`
-	End         time.Time    `json:"end"`
-	Enabled     bool         `json:"enabled"` // both log groups are configured
+	Range   string    `json:"range"`
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end"`
+	Enabled bool      `json:"enabled"` // both log groups are configured
+	// Note says, in words, why there is nothing to show when the runtime
+	// makes no outbound connections (a static site runs nothing).
+	Note        string       `json:"note,omitempty"`
 	TaskIPs     []string     `json:"taskIps"`
 	Hosts       []Host       `json:"hosts"`
 	Connections []Connection `json:"connections"`
@@ -135,14 +138,41 @@ func (s *Service) track(ctx context.Context) error {
 			sightings = append(sightings, store.TaskSighting{AppID: id, IP: t.IP, TaskARN: t.TaskARN})
 		}
 	}
+	// A serverless app's functions run in a security group of their own,
+	// so the VPC interfaces in that group are its addresses.
+	for _, a := range apps {
+		if a.Runtime.OrDefault() != domain.RuntimeServerless || a.Status == domain.AppStatusDeleting {
+			continue
+		}
+		for _, ip := range s.functionIPs(ctx, a) {
+			sightings = append(sightings, store.TaskSighting{AppID: a.ID, IP: ip, TaskARN: "functions"})
+		}
+	}
 	if err := s.store.RecordTaskIPs(ctx, sightings); err != nil {
 		return err
 	}
 	return s.store.PruneTaskIPs(ctx, TaskIPRetention)
 }
 
+// functionIPs are a serverless app's VPC interface addresses right now.
+func (s *Service) functionIPs(ctx context.Context, app domain.App) []string {
+	if s.aws == nil || s.aws.Stacks == nil {
+		return nil
+	}
+	sg, err := s.aws.Stacks.ResourceID(ctx, s.cfg.PlatformName+"-app-"+app.Slug, "SecurityGroup")
+	if err != nil || sg == "" {
+		return nil
+	}
+	ips, err := s.aws.Egress.InterfaceIPs(ctx, sg)
+	if err != nil {
+		s.log.Warn("egress: function addresses", "app", app.Name, "err", err)
+		return nil
+	}
+	return ips
+}
+
 func (s *Service) serviceName(app domain.App) string {
-	return s.cfg.PlatformName + "-app-" + app.Name
+	return s.cfg.PlatformName + "-app-" + app.Slug
 }
 
 // Report builds the Egress tab for one preset window. It runs two Logs
@@ -159,6 +189,10 @@ func (s *Service) Report(ctx context.Context, app domain.App, rangeName string) 
 	rep := Report{Range: r.Name, Start: start, End: end, Enabled: s.Enabled(), TaskIPs: []string{}, Hosts: []Host{}, Connections: []Connection{}}
 	if s.aws == nil {
 		return rep, ErrUnavailable
+	}
+	if !app.Runtime.HasServer() {
+		rep.Note = "This app is static files on a CDN. It runs no server, so it makes no outbound connections."
+		return rep, nil
 	}
 	if !rep.Enabled {
 		return rep, nil
@@ -273,7 +307,13 @@ func (s *Service) addresses(ctx context.Context, app domain.App, since time.Time
 	if err != nil {
 		return nil, err
 	}
-	if live, err := s.aws.Egress.RunningTaskIPs(ctx, s.cfg.ECSCluster); err == nil {
+	if app.Runtime.OrDefault() == domain.RuntimeServerless {
+		for _, ip := range s.functionIPs(ctx, app) {
+			if !contains(ips, ip) {
+				ips = append(ips, ip)
+			}
+		}
+	} else if live, err := s.aws.Egress.RunningTaskIPs(ctx, s.cfg.ECSCluster); err == nil {
 		svc := s.serviceName(app)
 		for _, t := range live {
 			if t.Service == svc && !contains(ips, t.IP) {

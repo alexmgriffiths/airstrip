@@ -1,0 +1,26 @@
+.shdb__meters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  max-width: 720px;
+}
+@media (max-width: 640px) {
+  .shdb__meters {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+}
+.shdb__num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.shdb__num--hot {
+  color: var(--warn);
+  font-weight: 600;
+}
+.shdb__actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
